@@ -11,6 +11,49 @@
 
 ---
 
+### [2026-12-20] #7 实现服务端启动、连接管理与心跳（S-01）
+
+**修改人：** liumq
+**修改类型：** 新增
+**涉及文件：**
+- `src/bnb/server/ServerMain.java` — 新增：端口参数解析与错误退出、接受循环、最小超时调度 `server-timeout-checker`（1000ms 调用 `ConnectionRegistry.checkTimeouts`）、关闭钩子/`stop()` 优雅关闭（广播 `KICKED|SERVER_SHUTDOWN`）、S-01 临时默认监听器（仅应答 `PING`→`PONG`）
+- `src/bnb/server/net/ConnectionListener.java` — 新增：`onLine` / `onDisconnected` 回调接口
+- `src/bnb/server/net/ClientConnection.java` — 新增：读线程 `conn-<id>-read` + 写线程 `conn-<id>-write`、容量 256 有界队列、`send` 线程安全非阻塞、UTF-8 按行读取与 8192 字节上限、半包/粘包/CRLF/空行处理、`lastActivityAt`、最小登录态、幂等 `close` 与唯一一次 `onDisconnected`
+- `src/bnb/server/net/ConnectionRegistry.java` — 新增：连接登记、`checkTimeouts(long now)` / `checkTimeouts()`、`closeAll` / `awaitAllClosed` / `forceCloseAll`
+- `test/bnb/server/ServerTestSupport.java` — 新增：测试辅助（`MutableClock`、`RecordingListener`、`TestServer`、`ClientSocket`）
+- `test/bnb/server/net/ClientConnectionTest.java`、`test/bnb/server/net/ConnectionRegistryTest.java`、`test/bnb/server/ServerMainTest.java` — 新增：S-01 自动化测试（97 + 124 + 55 项断言）
+- `scripts/test.bat`、`scripts/test.sh` — 修改：测试清单加入 3 个服务端测试类
+- `docs/05-接口约定.md` — 修改：§7.2 / §7.6 增加 S-01 落地与衔接说明，§12 更新测试清单，§13 登记 v3.1（无消息类型/字段变更）
+- `docs/04-任务拆分/02-服务端.md` — 修改：S-01 状态置为 🟨 进行中（PR 待合并）
+- `docs/项目进度.md` — 修改：S-01、D-01、D-04、D-06 状态与备注；修正 M1 测试口径（76/203/46，自测 22/7）；删除 S-01“待按 v2 修订”过时备注；风险记录与变更记录更新
+- `docs/03-AI会话记录/2026-12-20-005-服务端连接层S-01实现.md`、`README.md` — 新增会话记录 005，更新索引与任务×AI 追溯表
+- `src/README.md`、`README.md` — 更新服务端已实现文件与当前阶段
+- `docs/log.md` — 本日志 #7
+
+**修改内容：**
+1. 做了什么改动：实现 S-01 连接层——`ServerMain`（入口、参数与端口错误处理、接受循环、最小超时调度、优雅关闭）、`ClientConnection`（每连接读/写线程、有界发送队列、按行读取与长度限制、统一关闭）、`ConnectionRegistry`（连接登记与登录/心跳超时检查）、`ConnectionListener`，并补齐可自动运行的服务端测试与一键脚本清单。
+2. 为什么做这个改动：为后续 S-02（登录）与 S-05（消息路由）提供稳定可靠的 TCP 收发通道与超时基础设施；S-06 尚未实现，故超时检查以可注入时钟 + `checkTimeouts(now)` 形式提供，由 `ServerMain` 最小调度器周期调用，供 S-06 复用。
+3. 关键实现细节：发送统一走 `Message.encode()`（已恰好包含一个 `
+`，不重复追加）；单行内容 UTF-8 字节数 > `MAX_MESSAGE_BYTES=8192`（不含 `
+` / `
+`）→ `KICKED|PROTOCOL_ERROR` 后关闭，并正确处理"8192 字节 + CRLF"边界；空行忽略且不刷新 `lastActivityAt`；`close()` 幂等，`onDisconnected` 仅在读线程 `finally` 中回调一次；关闭路径统一为 `closeInternal(kickReason, logReason)`（`PROTOCOL_ERROR` / `HEARTBEAT_TIMEOUT` / `SERVER_SHUTDOWN` 尽力发 KICKED，`LOGIN_TIMEOUT` / `SEND_QUEUE_FULL` / 读写失败 / 对端断开直接关闭）；最小登录态 `isLoggedIn()/markLoggedIn()`，`Session` 绑定留给 S-02。
+
+**注意事项：**
+- 对应任务：S-01（进行中，PR 待合并）；AI 会话记录：2026-12-20-005。
+- **`Session` 绑定留给 S-02**（接口约定 §7.2）；本任务未实现昵称校验、`playerId` 分配、`LOGIN` 分发，未引入 `Session`/`Room` 占位类；未修改 `bnb.common`，消息类型/字段无变化。
+- 超时检查归属：`ConnectionRegistry.checkTimeouts(long now)` 为纯方法，S-01 由 `ServerMain` 最小调度器 `server-timeout-checker`（1000ms 周期）调用，**不是**对局调度器；S-06 `GameScheduler` 按 tick 复用该方法。已在接口约定 §13 登记 v3.1。
+- S-01 默认监听器仅应答 `PING`→`PONG` 并记录其他消息类型（S-05 路由实现后由 `MessageRouter` 替换），不会标记登录；因此仅 S-01 运行时真实连接会在 10 秒后因未登录被关闭（中间状态，符合设计）。
+- `ServerMain` 未设置 `SO_REUSEADDR`，保证 Windows 下端口被占用能可靠抛出 `BindException` 并返回退出码 1。
+
+**验证记录：**
+- `cmd /c scripts\test.bat` 与 `bash scripts/test.sh` 均通过、退出码 0；共 6 个测试类 + 2 个自测入口：GameConfigTest 76、MessageTest 203、MapCodecTest 46、ClientConnectionTest 97、ConnectionRegistryTest 124、ServerMainTest 55、Message 自测 22、MapCodec 自测 7，失败均为 0；
+- 新增 3 个测试类连续运行 5 轮全部通过（无偶发失败）；
+- `javac -encoding UTF-8 -Xlint:all` 编译源码与测试无警告；
+- 覆盖：8192 字节允许（LF/CRLF/中文 8192 字节）与 8193 字节拒绝、半包/粘包/CRLF、空行不刷新 `lastActivityAt`、登录超时（不发 KICKED，未登录消息不延长时限）、心跳超时（`KICKED|HEARTBEAT_TIMEOUT`）、每 5 秒 PING 模拟存活 35 秒、`onDisconnected` 只回调一次、慢消费队列满非阻塞关闭、端口参数非法/端口被占用返回 1 与可读错误、子进程非 0 退出码、`stop()` 广播 `KICKED|SERVER_SHUTDOWN`、单客户端异常断开不影响其他连接、最小调度器按注入时钟触发超时；
+- `out/`、`out-test/` 未入库。
+
+---
+
 ### [2026-12-20] #6 评审问题整改：协议 v3 与文档、常量、脚本同步修订
 
 **修改人：** liumq
