@@ -11,6 +11,42 @@
 
 ---
 
+### [2026-12-20] #3 实现全局配置常量与公共枚举
+
+**修改人：** liumq
+**修改类型：** 新增
+**涉及文件：**
+- `src/bnb/common/GameConfig.java` — 新增：集中管理网络、地图、炸弹与爆炸、移动、道具、对局、输入限制等常量，提供简单静态工具 `moveIntervalMs`
+- `src/bnb/common/Direction.java` — 新增：四方向枚举（协议码 U/D/L/R、位移 dx/dy、中文名、`fromCode`）
+- `src/bnb/common/TileType.java` — 新增：地图格子枚举（'0' 空地 / '1' 墙 / '2' 箱子、`fromCode`）
+- `src/bnb/common/PlayerState.java` — 新增：玩家状态枚举（W 等待中 / A 存活 / D 阵亡、`fromCode`）
+- `src/bnb/common/ItemType.java` — 新增：道具类型枚举（P 威力 / B 炸弹数 / S 速度、`fromCode`）
+- `test/bnb/common/GameConfigTest.java` — 新增：57 项断言，覆盖关键常量值与枚举转换
+- `docs/05-接口约定.md` — 改写为 v2：定稿常量表与公共枚举，并同步位置字段协议、消息类型与 `MapCodec` 约定（为同批次 G-03/G-04 做准备）
+- `docs/04-任务拆分/01-公共基础.md` — 重写 G-02 任务卡并与实现对齐
+- `docs/02-设计说明/设计说明.md` — 升级 v0.2：公共层命名与协议对齐接口约定 v2，更新 5.5 时序与第 6 节
+- `docs/04-任务拆分/README.md` — 增加批次修订说明与变更记录
+- `docs/03-AI会话记录/2026-12-20-003-公共基础模块G-02至G-04实现.md`、`README.md` — 新增会话记录 003 并更新索引
+- `docs/log.md`、`docs/项目进度.md` — 日志 #3 与进度更新
+
+**修改内容：**
+1. 做了什么改动：按 2026-12-20 批次任务清单实现 G-02，新增 `GameConfig` 与 `Direction`、`TileType`、`PlayerState`、`ItemType` 四个公共枚举，并补充 `GameConfigTest`。
+2. 为什么做这个改动：把端口、地图行列、炸弹倒计时、爆炸范围等数值集中到一处管理，为后续地图编解码、协议与玩法逻辑提供共享的常量和类型。
+3. 关键实现细节：`GameConfig` 全部为 `public static final` 常量并带中文注释；`DEFAULT_PORT=9527`、`MAP_ROWS=13`、`MAP_COLS=15`、`BOMB_DELAY_MS=3000`、`DEFAULT_EXPLOSION_RANGE=1`、`MAX_EXPLOSION_RANGE=5`、`EXPLOSION_DURATION_MS=400`、`INITIAL_SPEED=1`、`MAX_SPEED=5`；`moveIntervalMs(speed)=200-20*(speed-1)`，越界抛 `IllegalArgumentException`；各枚举 `fromCode` 未知返回 `null`；不读取配置文件，未提前实现 G-03 消息类型。
+
+**注意事项：**
+- 对应任务：G-02（已完成）；AI 会话记录：2026-12-20-003。
+- 本任务按批次要求未包含 `MessageType` / `Message`（属 G-03）；v1 草案中的 `Phase`、`ErrorCode` 等不再作为公共层必需项，后续任务按需补充。
+- 术语统一：代码与协议中称"炸弹"，对应文档早期所称"水泡"。
+- 按新 PR 流程，本提交位于任务分支 `G-02-全局配置常量与公共枚举`，PR 由该分支提交。
+
+**验证记录：**
+- `javac -encoding UTF-8 -Xlint:all` 编译 src 与 test 通过，无警告；
+- `java -cp "out;out-test" bnb.common.GameConfigTest`：通过 57 项，失败 0 项，退出码 0；
+- `out/`、`out-test/` 未入库，`git status` 干净。
+
+---
+
 ### [2026-12-20] #2 新增 PR 格式要求并统一 log.md 日志格式
 
 **修改人：** liumq
