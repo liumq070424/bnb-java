@@ -1,5 +1,6 @@
 package bnb.common;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -18,7 +19,8 @@ import java.util.logging.Logger;
  *   <li>{@code TYPE} 为 {@link MessageType} 枚举名；</li>
  *   <li>字段按位置顺序排列，分隔符为 {@code '|'}，消息结束符为 {@code '\n'}；</li>
  *   <li>无字段消息编码为 {@code TYPE\n}；空字段合法并原样保留（如 {@code MOVE||UP} 的字段为 {@code ["", "UP"]}）；</li>
- *   <li>不使用 Java 对象序列化、不使用 JSON；字段内容不允许包含 {@code '|'}、{@code '\r'}、{@code '\n'}。</li>
+ *   <li>不使用 Java 对象序列化、不使用 JSON；字段内容不允许包含 {@code '|'}、{@code '\r'}、{@code '\n'}；</li>
+ *   <li>单条消息去掉行结束符后的 <b>UTF-8 字节数</b> 不得超过 {@link GameConfig#MAX_MESSAGE_BYTES}（不是字符数）。</li>
  * </ul>
  *
  * <p>编码：{@link #encode()} 始终以 {@code '\n'} 结尾。
@@ -44,7 +46,7 @@ public final class Message {
     public enum DecodeError {
         /** 消息为 null、空串或仅含换行符。 */
         EMPTY_MESSAGE,
-        /** 消息长度超过 {@link GameConfig#MAX_MESSAGE_LENGTH}。 */
+        /** 消息的 UTF-8 字节数超过 {@link GameConfig#MAX_MESSAGE_BYTES}（按字节计算，而非字符数）。 */
         TOO_LONG,
         /** 消息中含有多余的换行符（一次只能解码一条消息）或非法字符。 */
         ILLEGAL_CHAR,
@@ -190,9 +192,10 @@ public final class Message {
         if (text.isEmpty()) {
             return fail(raw, DecodeError.EMPTY_MESSAGE, "消息为空");
         }
-        if (text.length() > GameConfig.MAX_MESSAGE_LENGTH) {
+        int byteLength = text.getBytes(StandardCharsets.UTF_8).length;
+        if (byteLength > GameConfig.MAX_MESSAGE_BYTES) {
             return fail(raw, DecodeError.TOO_LONG,
-                    "消息长度 " + text.length() + " 超过上限 " + GameConfig.MAX_MESSAGE_LENGTH);
+                    "消息长度 " + byteLength + " 字节超过上限 " + GameConfig.MAX_MESSAGE_BYTES + " 字节");
         }
         if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
             return fail(raw, DecodeError.ILLEGAL_CHAR, "消息中包含多余换行符（一次只能解码一条消息）");
@@ -269,19 +272,26 @@ public final class Message {
     // ==================== 自测入口（G-03 验收） ====================
 
     /**
-     * 自测：打印 8 种消息的编解码往返结果与若干非法输入的错误结果。
+     * 自测：打印多种消息的编解码往返结果与若干非法输入（含按 UTF-8 字节计的超长消息）的错误结果。
      * 全部符合预期时退出码为 0，否则为 1。
      */
     public static void main(String[] args) {
         List<Message> samples = List.of(
                 new Message(MessageType.LOGIN, "alice"),
+                new Message(MessageType.LIST_ROOMS),
+                new Message(MessageType.CREATE_ROOM, "好友房"),
                 new Message(MessageType.JOIN, "1"),
-                new Message(MessageType.MOVE, "1", "UP"),
-                new Message(MessageType.BOMB, "1"),
-                new Message(MessageType.STATE, "12", "1", "0102010002", "1,1000,1000,R,1", "2,13000,1000,L,1"),
+                new Message(MessageType.READY, "1"),
+                new Message(MessageType.START_GAME),
+                new Message(MessageType.MOVE, "U", "1"),
+                new Message(MessageType.BOMB),
+                new Message(MessageType.STATE, "12", "1", "179760", "0102010002",
+                        "1,1000,1000,D,1,1,1,1,0;2,13000,1000,D,1,1,1,1,0", "1,3,1,2860,1", "", "5,3,S"),
                 new Message(MessageType.DEAD, "2", "1"),
-                new Message(MessageType.GAME_OVER, "1", "LAST_SURVIVOR"),
-                new Message(MessageType.ERROR, "403", "昵称已被占用")
+                new Message(MessageType.GAME_OVER, "LAST_SURVIVOR", "1", "1,2,120500,1;2,0,118300,0"),
+                new Message(MessageType.ERROR, "412", "JOIN", "房间已满"),
+                new Message(MessageType.KICKED, "HEARTBEAT_TIMEOUT"),
+                new Message(MessageType.PONG, "1729400000000")
         );
 
         int passed = 0;
@@ -316,7 +326,8 @@ public final class Message {
                 "FOO|a|b",
                 "|a",
                 "LOGIN|a\nLOGIN|b",
-                "LOGIN|" + "x".repeat(GameConfig.MAX_MESSAGE_LENGTH)
+                "LOGIN|" + "x".repeat(GameConfig.MAX_MESSAGE_BYTES),
+                "LOGIN|" + "张".repeat(3000)
         );
         for (String bad : badInputs) {
             DecodeResult result = decode(bad);

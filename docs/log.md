@@ -11,6 +11,44 @@
 
 ---
 
+### [2026-12-20] #6 评审问题整改：协议 v3 与文档、常量、脚本同步修订
+
+**修改人：** liumq
+**修改类型：** 修改
+**涉及文件：**
+- `src/bnb/common/GameConfig.java` — 修改：`MAX_MESSAGE_LENGTH` 更名为 `MAX_MESSAGE_BYTES`（UTF-8 字节语义）；补齐 `LOGIN_TIMEOUT_MS`、`HEARTBEAT_INTERVAL_MS`、`HEARTBEAT_TIMEOUT_MS`、`CONNECT_TIMEOUT_MS`、`SEND_QUEUE_CAPACITY`、`MAX_BAD_LINES`、`RETURN_TIMEOUT_MS`、`TICK_MS`、`SNAPSHOT_INTERVAL_TICKS`、`INTERP_DELAY_MS`、`RENDER_TIMER_MS`、`ROOM_LIST_REFRESH_MS`、`MAX_SNAPSHOTS`、`MAX_CHAT_LENGTH`、`NAME_REGEX` 与 `snapshotIntervalMs()`
+- `src/bnb/common/MessageType.java` — 修改：消息类型由 8 个扩充为 24 个，覆盖完整大厅/房间/对局/心跳流程
+- `src/bnb/common/Message.java` — 修改：`decode` 长度校验改为 UTF-8 字节数；自测样例更新为 v3 报文
+- `test/bnb/common/GameConfigTest.java` — 修改：新增常量、正则与 `snapshotIntervalMs` 断言（57 → 76 项）
+- `test/bnb/common/MessageTest.java` — 修改：24 个类型、新编码样例、按字节计长度用例（82 → 203 项）
+- `scripts/build.bat`、`scripts/build.sh`、`scripts/test.bat`、`scripts/test.sh`、`scripts/start-server.bat`、`scripts/start-client.bat` — 新增：一键编译、一键测试与启动脚本
+- `docs/05-接口约定.md` — 改写为 v3（13 节）：24 个消息类型、`STATE`/`GAME_OVER`/`ERROR` 完整字段、错误码表、`MOVE` 按键状态语义、字节长度、恢复第 7~12 节
+- `docs/02-设计说明/设计说明.md`、`docs/02-设计说明/用户手册.md` — 设计说明升级 v0.3；用户手册改为当前可用版（编译、测试、脚本、常见问题）
+- `docs/04-任务拆分/02-服务端.md`、`03-客户端.md`、`04-联调测试与交付.md`、`README.md` — 任务卡与总览按 v3 修订（重写 S-05、C-07 等）
+- `docs/06-PR格式要求.md` — 示例中的旧消息名更新
+- `README.md`、`src/README.md` — 当前阶段、文档版本、脚本与快速开始更新
+- `docs/03-AI会话记录/2026-12-20-004-评审问题整改与协议v3.md`、`个人主导工作清单.md`、`README.md` — 新增会话记录 004 与个人主导工作清单，更新索引与追溯表
+- `docs/log.md`、`docs/项目进度.md` — 日志 #6、阻塞与风险记录、进度更新
+
+**修改内容：**
+1. 做了什么改动：按项目负责人 2026-12-20 评审意见整改 P0/P1 问题——接口约定升级 v3、公共层代码与测试更新、S/C 任务卡与设计说明同步修订、补齐 `GameConfig` 常量、新增一键脚本、更新 README/用户手册/进度表、合并堆叠 PR 并同步 `main`。
+2. 为什么做这个改动：协议与任务卡是 S-01 开工前的阻塞项；长度口径、常量位置与脚本缺失会导致实现阶段硬编码与规范不一致；公共层停留在特性分支会使 `main` 基线缺失。
+3. 关键实现细节：`MessageType` 共 24 个（C→S：LOGIN、LIST_ROOMS、CREATE_ROOM、JOIN、LEAVE_ROOM、READY、START_GAME、MOVE、BOMB、CHAT、BACK_TO_ROOM、PING；S→C：LOGIN_OK、ROOM_LIST、ROOM_JOINED、ROOM_UPDATE、ROOM_LEFT、CHAT、GAME_START、STATE、DEAD、GAME_OVER、ERROR、KICKED、PONG）；`STATE` 含 `remain` 及 `pl`（含威力/炸弹上限/速度/击杀）、`bm`、`bl`、`it`；`GAME_OVER|reason|winner|stats`；`ERROR|code|req|message`；`MOVE|<U/D/L/R>|<0/1>` 与无字段 `BOMB` 不含 `playerId`；`Message.decode` 按 `text.getBytes(UTF_8).length > 8192` 判定；`.bat` 脚本用纯 ASCII + 相对路径清单（规避中文路径下 javac `@argfile` 编码问题）。
+
+**注意事项：**
+- 对应任务：G-02、G-03（修订）；D-01、D-06（部分完成）；AI 会话记录：2026-12-20-004。
+- 评审中的 P0"服务端/客户端核心代码与联调未开始"不在本次文档/公共层整改范围，下一步按 S-01 开始实施；任务卡已无未定义协议或接口阻塞。
+- 堆叠 PR 合并结果：PR #2（G-02）→ PR #5（G-03）→ PR #4（G-04）；原 PR #3 因基线分支删除被自动关闭且无法重开，以内容相同的 PR #5 替代。
+- 录屏（D-05）与最终交付压缩包（D-06 余项）待 M4 联调完成后执行。
+
+**验证记录：**
+- `cmd /c scripts\test.bat` 与 `bash scripts/test.sh` 均通过、退出码 0：GameConfigTest 76 项、MessageTest 203 项、MapCodecTest 46 项、Message 自测 22 项、MapCodec 自测 7 项；
+- `javac -encoding UTF-8 -Xlint:all` 编译 src/test 无警告；
+- Markdown 表格列数与相对链接脚本校验 0 问题；旧协议消息名（`C_*`/`S_*`）在任务卡与设计说明中残留 0 处（历史 AI 记录中的原文引用除外）；
+- `out/`、`out-test/` 未入库。
+
+---
+
 ### [2026-12-20] #5 实现地图字符串编解码与校验
 
 **修改人：** liumq

@@ -30,9 +30,9 @@
 | 验收 | 可操作的检查项，全部满足才算"已完成" |
 
 - **完成定义（DoD）**：① 验收项逐条通过；② 代码符合《接口约定》；③ 在任务分支上完成并在 `docs/log.md` 追加一条日志（格式见 [PR 格式要求](../06-PR格式要求.md)）；④ 在 `docs/项目进度.md` 填写状态与完成时间（`YYYY-MM-DD`）；⑤ 按 [PR 格式要求](../06-PR格式要求.md) 提交 PR（标题与日志条目一一对应），自查通过后合并到 `main`。
-- **字段口径**：所有数值、格式、错误码以 [接口约定](../05-接口约定.md)（当前 v2）为准，本文不重复定义，只引用。
+- **字段口径**：所有数值、格式、错误码以 [接口约定](../05-接口约定.md)（当前 v3）为准，本文不重复定义，只引用。
 
-> **2026-12-20 批次修订说明**：公共基础任务 G-02 ~ G-04 已按批次任务清单实现并同步修订任务卡（`TileType`、`Message`/`MessageType`、位置字段协议 `TYPE|field1|field2\n`、`MapCodec` 结果对象等）。S/C 任务卡中引用的 v1 消息名称（如 `C_LOGIN`、`S_STATE`）与内部接口为早期草案，待对应任务开始时按接口约定 v2 修订。
+> **2026-12-20 协议 v3 修订说明（评审整改）**：公共基础任务 G-02 ~ G-04 已实现；S/C 全部任务卡已由 v1/v2 消息名统一修订为接口约定 v3 的消息名与位置字段格式（`LOGIN`、`LOGIN_OK`、`LIST_ROOMS`、`ROOM_LIST`、`CREATE_ROOM`、`JOIN`、`ROOM_JOINED`、`ROOM_UPDATE`、`ROOM_LEFT`、`LEAVE_ROOM`、`READY`、`START_GAME`、`GAME_START`、`MOVE`、`BOMB`、`CHAT`、`STATE`、`DEAD`、`GAME_OVER`、`BACK_TO_ROOM`、`ERROR`、`KICKED`、`PING`、`PONG` 共 24 个），章节引用与接口约定第 5~12 节一一对应；`MOVE` 为按键状态语义且客户端消息不含 `playerId`。
 
 ## 3. 任务总览
 
@@ -161,7 +161,7 @@ flowchart TD
 
 | 里程碑 | 目标 | 任务 | 阶段出口检查 |
 | --- | --- | --- | --- |
-| M1 基础设施 | 公共代码与协议可编译、可单测 | G-01 ~ G-04 | `ProtocolCodec`、`MapCodec` 往返测试通过 |
+| M1 基础设施 | 公共代码与协议可编译、可单测 | G-01 ~ G-04 | `GameConfigTest`、`MessageTest`、`MapCodecTest` 与 `Message`/`MapCodec` 自测全部通过（`scripts/test.bat` 一键运行） |
 | M2 服务端 | 无界面也能跑完整回合，并可被脚本客户端驱动 | S-01 ~ S-12、D-01 | 服务端单测通过；用命令行客户端可完成 登录→开局→结算→返回 |
 | M3 客户端 | 图形界面完成完整流程 | C-01 ~ C-09 | 2 个客户端可完成一整局并再来一局 |
 | M4 联调 | 3–4 人、多房间、异常场景通过 | D-02 | 联调清单 10 类用例全部通过，P0/P1 缺陷清零 |
@@ -174,3 +174,4 @@ flowchart TD
 | 2026-12-20 | 创建任务拆分（G-01 ~ G-04、S-01 ~ S-12、C-01 ~ C-10、D-01 ~ D-06，共 32 项） | AI 辅助起草，待人工评审 |
 | 2026-12-20 | 完成定义（DoD）第 ③⑤ 条调整：日志格式按 `docs/06-PR格式要求.md`，提交方式改为经任务分支提 PR 合并 | log.md #2 |
 | 2026-12-20 | 按批次任务清单修订公共基础任务卡：G-02（`GameConfig`、`Direction`、`TileType`、`PlayerState`、`ItemType`）、G-03（`Message`/`MessageType`，位置字段协议 `TYPE\|field1\|field2\n`）、G-04（`MapCodec` 结果对象、校验不抛异常）；新增批次修订说明 | log.md #3 ~ #5；接口约定 v2 |
+| 2026-12-20 | 评审整改：接口约定升级 v3（24 个消息类型、`STATE`/`GAME_OVER`/`ERROR` 字段、`MOVE` 按键状态语义、UTF-8 字节长度上限、补充常量、恢复第 7~12 节）；S/C 任务卡与设计说明同步修订；M1 出口检查改为 `Message`/`MapCodec` 测试 | log.md #6 |

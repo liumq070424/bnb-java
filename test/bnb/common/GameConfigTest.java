@@ -18,7 +18,13 @@ public final class GameConfigTest {
         // ---------- 网络配置 ----------
         assertInt("默认端口 DEFAULT_PORT", 9527, GameConfig.DEFAULT_PORT);
         assertStr("默认主机 DEFAULT_HOST", "127.0.0.1", GameConfig.DEFAULT_HOST);
-        assertInt("最大消息长度 MAX_MESSAGE_LENGTH", 8192, GameConfig.MAX_MESSAGE_LENGTH);
+        assertInt("最大消息字节 MAX_MESSAGE_BYTES", 8192, GameConfig.MAX_MESSAGE_BYTES);
+        assertLong("登录超时 LOGIN_TIMEOUT_MS", 10000L, GameConfig.LOGIN_TIMEOUT_MS);
+        assertLong("心跳间隔 HEARTBEAT_INTERVAL_MS", 5000L, GameConfig.HEARTBEAT_INTERVAL_MS);
+        assertLong("心跳超时 HEARTBEAT_TIMEOUT_MS", 15000L, GameConfig.HEARTBEAT_TIMEOUT_MS);
+        assertInt("连接超时 CONNECT_TIMEOUT_MS", 5000, GameConfig.CONNECT_TIMEOUT_MS);
+        assertInt("发送队列容量 SEND_QUEUE_CAPACITY", 256, GameConfig.SEND_QUEUE_CAPACITY);
+        assertInt("畸形报文上限 MAX_BAD_LINES", 5, GameConfig.MAX_BAD_LINES);
 
         // ---------- 地图配置 ----------
         assertInt("地图行数 MAP_ROWS", 13, GameConfig.MAP_ROWS);
@@ -59,7 +65,28 @@ public final class GameConfigTest {
         assertInt("开局最少人数 MIN_PLAYERS_TO_START", 2, GameConfig.MIN_PLAYERS_TO_START);
         assertInt("开局倒计时 COUNTDOWN_MS", 3000, GameConfig.COUNTDOWN_MS);
         assertInt("单局时间上限 ROUND_TIME_LIMIT_MS", 180000, GameConfig.ROUND_TIME_LIMIT_MS);
+        assertLong("结算返回超时 RETURN_TIMEOUT_MS", 15000L, GameConfig.RETURN_TIMEOUT_MS);
+        assertInt("模拟步长 TICK_MS", 20, GameConfig.TICK_MS);
+        assertInt("快照间隔 SNAPSHOT_INTERVAL_TICKS", 2, GameConfig.SNAPSHOT_INTERVAL_TICKS);
+        assertInt("快照间隔毫秒 snapshotIntervalMs()", 40, GameConfig.snapshotIntervalMs());
+
+        // ---------- 客户端表现配置 ----------
+        assertInt("插值延迟 INTERP_DELAY_MS", 100, GameConfig.INTERP_DELAY_MS);
+        assertInt("渲染周期 RENDER_TIMER_MS", 16, GameConfig.RENDER_TIMER_MS);
+        assertInt("列表刷新周期 ROOM_LIST_REFRESH_MS", 2000, GameConfig.ROOM_LIST_REFRESH_MS);
+        assertInt("快照缓冲上限 MAX_SNAPSHOTS", 16, GameConfig.MAX_SNAPSHOTS);
+
+        // ---------- 输入限制 ----------
         assertInt("昵称最大长度 MAX_NAME_LENGTH", 12, GameConfig.MAX_NAME_LENGTH);
+        assertInt("聊天最大长度 MAX_CHAT_LENGTH", 100, GameConfig.MAX_CHAT_LENGTH);
+        assertTrue("NAME_REGEX 接受合法昵称 alice_01",
+                java.util.regex.Pattern.matches(GameConfig.NAME_REGEX, "alice_01"));
+        assertTrue("NAME_REGEX 接受中文 张三",
+                java.util.regex.Pattern.matches(GameConfig.NAME_REGEX, "张三"));
+        assertTrue("NAME_REGEX 拒绝 13 位",
+                !java.util.regex.Pattern.matches(GameConfig.NAME_REGEX, "abcdefghijklm"));
+        assertTrue("NAME_REGEX 拒绝空格/分隔符",
+                !java.util.regex.Pattern.matches(GameConfig.NAME_REGEX, "a b|c"));
 
         // ---------- 公共枚举 ----------
         assertInt("方向枚举数量", 4, Direction.values().length);
@@ -101,6 +128,10 @@ public final class GameConfigTest {
     // ---------------- 简单断言工具 ----------------
 
     private static void assertInt(String name, int expected, int actual) {
+        check(name, expected == actual, "期望=" + expected + "，实际=" + actual);
+    }
+
+    private static void assertLong(String name, long expected, long actual) {
         check(name, expected == actual, "期望=" + expected + "，实际=" + actual);
     }
 
