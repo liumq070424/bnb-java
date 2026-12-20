@@ -11,6 +11,36 @@
 
 ---
 
+### [2026-12-20] #4 实现通信协议消息模型与编解码
+
+**修改人：** liumq
+**修改类型：** 新增
+**涉及文件：**
+- `src/bnb/common/MessageType.java` — 新增：消息类型枚举（LOGIN、JOIN、MOVE、BOMB、STATE、DEAD、GAME_OVER、ERROR）与 `fromName`
+- `src/bnb/common/Message.java` — 新增：位置字段消息模型 `TYPE|field1|field2\n`，`encode` / `decode`、`DecodeError` 枚举、`DecodeResult` 记录类、`main` 自测
+- `test/bnb/common/MessageTest.java` — 新增：82 项断言（编码格式、8 种消息往返、空字段/CRLF 兼容、错误码类别、构造校验）
+- `docs/04-任务拆分/01-公共基础.md` — 重写 G-03 任务卡并与实现对齐
+- `docs/log.md`、`docs/项目进度.md` — 日志 #4 与进度更新
+
+**修改内容：**
+1. 做了什么改动：实现 G-03：新增 `MessageType` 与 `Message`，完成协议编码、解码、错误识别与日志记录，并提供 `main` 自测与测试类。
+2. 为什么做这个改动：为服务端与客户端之间的文本通信提供统一的消息模型，使非法报文可被识别、记录而不导致进程崩溃。
+3. 关键实现细节：编码 `TYPE|field1|field2\n`（无字段 `TYPE\n`，空字段保留）；`decode` 依次处理 null/空/仅换行、去除末尾 `\n`/`\r\n`、长度上限 `GameConfig.MAX_MESSAGE_LENGTH=8192`、多余换行、缺少类型、未知类型（大小写敏感），失败时用 `java.util.logging` 打 WARNING（原始输入截断至 100 字符）并返回 `DecodeResult.fail(error, errorMessage)`，不抛异常；构造 `Message` 时字段含 `|`、`\r`、`\n` 或为 null、类型为 null 抛 `IllegalArgumentException`（编程错误）。
+
+**注意事项：**
+- 对应任务：G-03（已完成）；AI 会话记录：2026-12-20-003。
+- `Message` 层不校验字段个数与含义，业务校验归后续服务端/客户端任务；`MessageType` 当前仅含 8 个核心类型，新增类型按接口约定第 8 节登记。
+- 各消息字段顺序为接口约定 4.4 节的 v2 初始约定（`STATE` 等复杂消息待 S/C 任务细化）。
+- 术语与格式：字段分隔符 `|`，消息结束符 `\n`；不使用对象序列化与 JSON 库。
+
+**验证记录：**
+- `javac -encoding UTF-8 -Xlint:all` 编译 src 与 test 通过，无警告；
+- `java -cp out bnb.common.Message`：8 种消息往返 + 7 类非法输入全部通过（15/15），退出码 0，非法输入均输出 WARNING 日志；
+- `java -cp "out;out-test" bnb.common.MessageTest`：通过 82 项，失败 0 项；回归 `GameConfigTest` 通过 57 项；
+- `out/`、`out-test/` 未入库，`git status` 干净。
+
+---
+
 ### [2026-12-20] #3 实现全局配置常量与公共枚举
 
 **修改人：** liumq
