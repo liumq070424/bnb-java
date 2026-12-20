@@ -2,7 +2,7 @@
 
 > 课程结课大作业 · 模仿经典多人对战游戏《泡泡堂》（Crazy Arcade / BnB）
 
-**当前阶段：规划与文档阶段（尚无业务代码）**
+**当前阶段：公共模块（M1）已完成 —— `GameConfig`、公共枚举、`Message`/`MessageType`、`MapCodec` 已实现并有测试；下一步进入服务端（M2）**
 
 ## 项目定位
 
@@ -52,19 +52,27 @@
 ## 技术栈与运行环境
 
 - JDK 17 及以上（语言级别 17），**不引入任何第三方库**（纯 JDK：Swing / java.net / java.util.concurrent / javax.sound）
-- Windows 11 开发，源码统一 UTF-8 编码
+- Windows 11 开发，源码统一 UTF-8 编码；测试位于 `test/`（纯 Java `main` + 断言，不引入第三方测试框架）
 - 服务端默认端口 `9527`，客户端默认连接 `127.0.0.1:9527`
 
-## 快速开始（待代码实现后更新）
+## 快速开始
+
+在仓库根目录执行（编译命令以 Git Bash 为例）：
 
 ```bash
-# 1. 编译（在仓库根目录）
-javac -encoding UTF-8 -d out <源文件列表>
+# 1. 编译源码与测试
+javac -encoding UTF-8 -d out $(find src -name "*.java")
+javac -encoding UTF-8 -cp out -d out-test $(find test -name "*.java")
 
-# 2. 启动服务端
+# 2. 运行公共模块自测与测试（当前可用）
+java -Dfile.encoding=UTF-8 -cp out bnb.common.Message       # G-03 消息编解码自测
+java -Dfile.encoding=UTF-8 -cp out bnb.common.MapCodec      # G-04 地图编解码自测
+java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.GameConfigTest
+java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.MessageTest
+java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.MapCodecTest
+
+# 3. 启动服务端与多个客户端（待 M2/M3 实现后启用）
 java -Dfile.encoding=UTF-8 -cp out bnb.server.ServerMain 9527
-
-# 3. 启动多个客户端（每个客户端一个终端窗口）
 java -Dfile.encoding=UTF-8 -cp out bnb.client.ClientMain 127.0.0.1 9527
 ```
 

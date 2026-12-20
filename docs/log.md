@@ -11,6 +11,36 @@
 
 ---
 
+### [2026-12-20] #5 实现地图字符串编解码与校验
+
+**修改人：** liumq
+**修改类型：** 新增
+**涉及文件：**
+- `src/bnb/common/MapCodec.java` — 新增：`TileType[][]` 与 `0/1/2` 扁平字符串互转，校验行列数与字符；`EncodeResult` / `DecodeResult` 记录类；`main` 自测
+- `test/bnb/common/MapCodecTest.java` — 新增：46 项断言（往返、行优先下标、全 0/1/2、显式行列重载、decode/encode 非法输入、不抛异常）
+- `docs/04-任务拆分/01-公共基础.md` — 重写 G-04 任务卡并与实现对齐
+- `README.md`、`src/README.md` — 更新当前阶段、编译/自测命令与已实现的公共包结构
+- `.gitignore` — 显式忽略测试编译输出目录 `out-test/`
+- `docs/log.md`、`docs/项目进度.md` — 日志 #5 与进度更新（M1 完成）
+
+**修改内容：**
+1. 做了什么改动：实现 G-04：新增 `MapCodec`，完成地图二维数组与字符串的双向转换、行列与字符校验、结果对象返回及自测。
+2. 为什么做这个改动：为地图数据的传输（协议 `STATE` 字段）与本地逻辑/渲染提供统一、可校验的编码格式，并使非法输入可被明确识别而不抛异常。
+3. 关键实现细节：字符集固定 `0/1/2`（不扩展）；行优先扁平编码 `row * cols + col`，默认行列直接引用 `GameConfig.MAP_ROWS × GameConfig.MAP_COLS`（13×15=195）；`encode` 校验数组/行/格子非 null 与行列匹配，`decode` 校验非 null、长度与逐字符合法性；所有失败返回带中文说明的 `EncodeResult`/`DecodeResult`，不抛异常；`decode` 每次返回新数组。
+
+**注意事项：**
+- 对应任务：G-04（已完成）；AI 会话记录：2026-12-20-003。
+- `MapCodec` 只做语法与行列校验，不校验玩法布局（外圈墙、出生点等由后续地图生成任务负责）。
+- 本轮 G-02 ~ G-04 完成后公共模块（M1）全部就绪；S/C 任务卡中的 v1 消息名与内部接口仍待对应任务按接口约定 v2 修订。
+
+**验证记录：**
+- `javac -encoding UTF-8 -Xlint:all` 编译 src 与 test 通过，无警告；
+- `java -cp out bnb.common.MapCodec` 自测通过 7 项、失败 0 项，退出码 0；
+- `java -cp "out;out-test" bnb.common.MapCodecTest` 通过 46 项；回归 `GameConfigTest` 57 项、`MessageTest` 82 项均通过；
+- `out/`、`out-test/` 未入库，`git status` 干净。
+
+---
+
 ### [2026-12-20] #4 实现通信协议消息模型与编解码
 
 **修改人：** liumq
