@@ -5,17 +5,18 @@
 ```text
 src/
 ├── bnb/
-│   ├── common/          公共模块（任务 G-02 ~ G-04）：被服务端与客户端共享
-│   │   ├── GameConfig.java
-│   │   ├── Direction.java / Tile.java / ItemType.java / Phase.java / ErrorCode.java
-│   │   ├── Protocol.java / Msg.java / ProtocolCodec.java / ProtocolException.java
-│   │   └── MapCodec.java
+│   ├── common/          公共模块（任务 G-02 ~ G-04，已完成）：被服务端与客户端共享
+│   │   ├── GameConfig.java                      （G-02 全局常量 + 简单静态工具）
+│   │   ├── Direction.java / TileType.java / PlayerState.java / ItemType.java   （G-02 公共枚举）
+│   │   ├── MessageType.java / Message.java      （G-03 位置字段协议 TYPE|field1|field2\n）
+│   │   └── MapCodec.java                        （G-04 地图 0/1/2 字符串编解码，结果对象）
 │   ├── server/          服务端（任务 S-01 ~ S-12）
 │   │   ├── ServerMain.java
 │   │   ├── net/         ClientConnection、MessageRouter
 │   │   ├── lobby/       LobbyManager、Room、Session
-│   │   └── game/        GameRoom、GameMap、PlayerState、BombManager、
+│   │   └── game/        GameRoom、GameMap、BombManager、
 │   │                    ExplosionSystem、ItemManager、RoundJudge、GameScheduler
+│   │                    （对局内玩家实体在 S 任务中另起类名，避免与 bnb.common.PlayerState 枚举重名）
 │   └── client/          客户端（任务 C-01 ~ C-10）
 │       ├── ClientMain.java
 │       ├── net/         GameClient、ClientListener
@@ -25,5 +26,5 @@ src/
 └── README.md            本文件
 ```
 
-> 以上为规划结构，编码阶段可按需增补类，但接口约定中已列出的公共类名、包名与方法签名不得随意更改。
-> 单元测试代码放在仓库根目录的 `test/` 下（见任务 D-01），不放入 `src/`。
+> 以上为规划结构：`common` 已按接口约定 v2 实现；`server`、`client` 为规划包，待 M2/M3 任务按 v2 协议细化后放入。
+> 单元测试代码放在仓库根目录的 `test/` 下（与源码同包名，如 `test/bnb/common/GameConfigTest.java`），不放入 `src/`。
