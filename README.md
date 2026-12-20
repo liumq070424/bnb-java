@@ -2,7 +2,7 @@
 
 > 课程结课大作业 · 模仿经典多人对战游戏《泡泡堂》（Crazy Arcade / BnB）
 
-**当前阶段：公共模块（M1）已完成 —— `GameConfig`、公共枚举、`Message`/`MessageType`、`MapCodec` 已实现并有测试；下一步进入服务端（M2）**
+**当前阶段：公共模块（M1）已完成并通过评审整改（协议 v3）—— `GameConfig`、公共枚举、`Message`/`MessageType`（24 个消息类型）、`MapCodec` 已实现并有测试；下一步进入服务端（M2：S-01 起）**
 
 ## 项目定位
 
@@ -20,14 +20,15 @@
 .
 ├── README.md                 # 本文件
 ├── .gitignore / .gitattributes
-├── src/                      # 源代码（后续按 docs/05-接口约定.md 的包结构放入）
+├── scripts/                  # 一键脚本：build / test / start-server / start-client（.bat 与 .sh）
+├── src/                      # 源代码（按 docs/05-接口约定.md 的包结构放入）
 │   └── README.md             # 包结构规划
 ├── docs/                     # 文档
 │   ├── 01-作业要求/          # 课程作业要求（原始 docx + Markdown 版）
 │   ├── 02-设计说明/          # 设计说明、用户手册
 │   ├── 03-AI会话记录/        # AI 辅助开发会话记录与索引
 │   ├── 04-任务拆分/          # 任务拆分（题干/输入/输出/规则/边界/验收）
-│   ├── 05-接口约定.md        # 协议、数据模型、模块接口与并发约定
+│   ├── 05-接口约定.md        # 协议 v3：24 个消息类型、常量、错误码、模块接口、并发约定
 │   ├── 06-PR格式要求.md      # 分支命名、PR 标题与正文格式、与 log.md 一一对应规则
 │   ├── log.md                # 开发日志（每个 PR 对应一条日志）
 │   └── 项目进度.md           # 小项任务名称、编号、完成时间、备注
@@ -40,11 +41,11 @@
 | 文档 | 说明 |
 | --- | --- |
 | [作业要求](docs/01-作业要求/作业要求.md) | 课程原始要求（`作业要求.docx` 同目录保存） |
-| [设计说明](docs/02-设计说明/设计说明.md) | 玩法规则、系统架构、线程模型、核心机制设计（v0.1 草案） |
-| [用户手册](docs/02-设计说明/用户手册.md) | 配置、运行和操作说明（待实现后补充） |
+| [设计说明](docs/02-设计说明/设计说明.md) | 玩法规则、系统架构、线程模型、核心机制设计（v0.3） |
+| [用户手册](docs/02-设计说明/用户手册.md) | 环境配置、编译与测试、运行与操作说明（当前版本：公共模块可用；服务端/客户端实现后补全游戏运行说明） |
 | [AI 会话记录](docs/03-AI会话记录/README.md) | AI 辅助开发的提示词原文、输出摘要与人工修改记录 |
-| [任务拆分](docs/04-任务拆分/README.md) | 公共基础 / 服务端 / 客户端 / 交付，共 32 项小任务 |
-| [接口约定](docs/05-接口约定.md) | 包结构、常量、TCP 协议、消息格式、错误码、内部接口、线程安全约定 |
+| [任务拆分](docs/04-任务拆分/README.md) | 公共基础 / 服务端 / 客户端 / 交付，共 32 项小任务（S/C 任务卡已按协议 v3 修订） |
+| [接口约定](docs/05-接口约定.md) | 协议 v3：全局常量、公共枚举、文本协议与 24 个消息类型目录、错误码表、服务端/客户端内部接口、线程安全与测试约定 |
 | [PR 格式要求](docs/06-PR格式要求.md) | 分支命名、PR 标题与正文格式、与 `log.md` 一一对应规则、合并前自查 |
 | [开发日志](docs/log.md) | 按日期追加的开发、修复、决策记录（每个 PR 对应一条日志） |
 | [项目进度](docs/项目进度.md) | 全部小项任务的状态与完成时间 |
@@ -57,7 +58,18 @@
 
 ## 快速开始
 
-在仓库根目录执行（编译命令以 Git Bash 为例）：
+### 一键脚本（推荐，Windows cmd 或 Git Bash）
+
+```bat
+scripts\build.bat        rem 编译 src -> out、test -> out-test（检查 JDK >= 17）
+scripts\test.bat         rem 一键编译并运行全部测试类与自测入口
+scripts\start-server.bat [port]        rem 启动服务端（M2 实现后可用）
+scripts\start-client.bat [host] [port] rem 启动客户端（M3 实现后可用）
+```
+
+Git Bash 下使用 `bash scripts/build.sh`、`bash scripts/test.sh`（启动脚本为 `.bat`）。
+
+### 手工命令（Git Bash，仓库根目录）
 
 ```bash
 # 1. 编译源码与测试
@@ -65,7 +77,7 @@ javac -encoding UTF-8 -d out $(find src -name "*.java")
 javac -encoding UTF-8 -cp out -d out-test $(find test -name "*.java")
 
 # 2. 运行公共模块自测与测试（当前可用）
-java -Dfile.encoding=UTF-8 -cp out bnb.common.Message       # G-03 消息编解码自测
+java -Dfile.encoding=UTF-8 -cp out bnb.common.Message       # G-03 消息编解码自测（v3 消息）
 java -Dfile.encoding=UTF-8 -cp out bnb.common.MapCodec      # G-04 地图编解码自测
 java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.GameConfigTest
 java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.MessageTest

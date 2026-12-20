@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# 一键测试：先编译，再运行全部测试类与自测入口；任一失败则退出码非 0
+set -u
+cd "$(dirname "$0")/.."
+
+bash scripts/build.sh || exit 1
+
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) SEP=";" ;;
+  *) SEP=":" ;;
+esac
+
+FAILED=0
+run() {
+  echo "--- $* ---"
+  "$@" || FAILED=1
+}
+
+echo "========================================"
+echo "运行测试类"
+echo "========================================"
+for T in bnb.common.GameConfigTest bnb.common.MessageTest bnb.common.MapCodecTest; do
+  run java -Dfile.encoding=UTF-8 -cp "out${SEP}out-test" "$T"
+done
+
+echo "========================================"
+echo "运行自测入口"
+echo "========================================"
+run java -Dfile.encoding=UTF-8 -cp out bnb.common.Message
+run java -Dfile.encoding=UTF-8 -cp out bnb.common.MapCodec
+
+echo "========================================"
+if [ "$FAILED" -ne 0 ]; then
+  echo "[失败] 存在未通过的测试，请查看上方输出。"
+  exit 1
+fi
+echo "[通过] 全部测试通过。"
+exit 0
