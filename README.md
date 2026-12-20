@@ -2,7 +2,7 @@
 
 > 课程结课大作业 · 模仿经典多人对战游戏《泡泡堂》（Crazy Arcade / BnB）
 
-**当前阶段：M2 服务端 —— 公共模块（M1，协议 v3）已完成；S-01 连接层（`ServerMain`、`ClientConnection`、`ConnectionRegistry`）已实现并有 276 项自动化断言（PR 待合并）；下一步 S-02 登录会话**
+**当前阶段：M2 服务端 —— 公共模块（M1，协议 v3）与 S-01 连接层（已合并 PR #7）已完成；S-02 登录链路（`Session`、`LobbyManager`、`AuthDispatcher`）已实现并有 279 + 308 项自动化断言（PR 待合并）；下一步 S-03 地图模型与默认地图生成**
 
 ## 项目定位
 
@@ -83,7 +83,7 @@ java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.GameConfigTest
 java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.MessageTest
 java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.MapCodecTest
 
-# 3. 启动服务端（S-01 连接层已可用；登录/大厅/对局待 S-02 ~ S-12 实现）
+# 3. 启动服务端（S-01 连接层 + S-02 登录链路已可用；大厅/房间/对局待 S-03 ~ S-12 实现）
 java -Dfile.encoding=UTF-8 -cp out bnb.server.ServerMain 9527
 
 # 4. 启动多个客户端（待 M3：C-01 ~ C-09 实现后启用）

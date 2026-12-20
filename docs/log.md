@@ -11,6 +11,51 @@
 
 ---
 
+### [2026-12-20] #8 实现登录会话与昵称管理（S-02）
+
+**修改人：** liumq
+**修改类型：** 新增
+**涉及文件：**
+- `src/bnb/server/lobby/Session.java` — 新增：会话（`playerId`、`name`、`ClientConnection`；`Room` 引用留给 S-04，未创建 Room 占位类）
+- `src/bnb/server/lobby/LobbyManager.java` — 新增：`login`（已登录 404 → trim/NAME_REGEX 402 → 在线重名 403 → 分配 playerId 1 自增、失败不占号 → 创建 Session → 绑定连接 → 发送 `LOGIN_OK|<id>`）、`logout`（幂等，释放昵称并解绑会话，不影响同名新会话）、辅助查询
+- `src/bnb/server/lobby/AuthDispatcher.java` — 新增：最小认证分发（替换 ServerMain 的 S-01 占位监听器）：PING→PONG、LOGIN→LobbyManager（失败 `ERROR|<code>|LOGIN|<说明>`）、未登录其他已解码消息 401、已登录其他消息暂只记日志、断线时调用 `logout`
+- `src/bnb/server/net/RequestException.java` — 新增：业务异常（code + 中文说明）与错误码常量 400/401/402/403/404/500
+- `src/bnb/server/net/ClientConnection.java` — 修改：登录态以 `session` 为唯一真源（`getSession()` / `setSession(Session)`，`isLoggedIn()` 即 `session != null`）；移除独立 `loggedIn` 布尔与 `markLoggedIn()`
+- `src/bnb/server/net/ConnectionRegistry.java` — 修改：注释同步为 `isLoggedIn()`（绑定 Session）语义
+- `src/bnb/server/ServerMain.java` — 修改：默认监听器替换为 `AuthDispatcher` + 自有 `LobbyManager`（`getLobbyManager()`）；新增 `ServerMain(int, LobbyManager, LongSupplier)`；删除旧占位监听器
+- `test/bnb/server/lobby/LobbyManagerTest.java` — 新增：129 项断言（直接 API：全部非法昵称含 `|` `;` `=` `:` `,` → 402、失败不占号、合法边界昵称、404 原会话不变、logout 幂等与旧会话不误删新映射、断线清理、并发直接调用同名仅一个成功）
+- `test/bnb/server/lobby/LoginFlowTest.java` — 新增：179 项断言（真实 TCP：成功登录与 id 自增/trim、402/403/404、失败不耗号、400 缺字段、未登录其他消息 401、断线重登新 id、并发同名 10 轮、登录后不受 10 秒登录超时关闭、每 5 秒 PING 模拟存活 35 秒与心跳超时释放昵称）
+- `test/bnb/server/net/ConnectionRegistryTest.java`、`test/bnb/server/ServerMainTest.java` — 修改：S-01 测试改用 `conn.setSession(new Session(...))` 绑定登录态（移除 `markLoggedIn` 调用）
+- `scripts/test.bat`、`scripts/test.sh` — 修改：测试清单加入 `LobbyManagerTest`、`LoginFlowTest`
+- `docs/05-接口约定.md` — 修改：§7.2 登录态唯一真源与 S-02 落地说明、§7.3 最小认证分发中间态、§7.4 `login`/`logout` 语义与已实现辅助方法、§12 测试清单、§13 登记 **v3.2**（无消息类型/字段变更）
+- `docs/04-任务拆分/02-服务端.md` — 修改：S-02 状态置为 🟨 进行中（PR 待合并）
+- `docs/项目进度.md` — 修改：S-01 标记完成（PR #7 合并 `bc38697`）；S-02 置为进行中（PR 待合并）；D-01 备注补充 S-02 测试；统计更新为已完成 5 / 进行中 4 / 未开始 23；风险记录与变更记录更新
+- `docs/03-AI会话记录/2026-12-20-006-登录会话与昵称管理S-02实现.md`、`README.md` — 新增会话记录 006，更新索引与任务×AI 追溯表
+- `src/README.md`、`README.md` — 更新服务端已实现文件与当前阶段
+- `docs/log.md` — 本日志 #8
+
+**修改内容：**
+1. 做了什么改动：实现 S-02 登录链路——`Session`、`LobbyManager.login/logout`、`RequestException`、最小认证分发 `AuthDispatcher`，并将 `ServerMain` 默认监听器替换为 `AuthDispatcher`；登录态改为以 `ClientConnection.session` 为唯一真源，移除 `markLoggedIn()` 并同步 S-01 测试；新增两组自动化测试与文档同步。
+2. 为什么做这个改动：使真实服务端能够完成「连接 → LOGIN → LOGIN_OK / ERROR → 断线释放昵称」的登录链路，为 S-04 房间与 S-05 路由提供会话身份（`playerId`、昵称、连接）。
+3. 关键实现细节：`LobbyManager` 方法均 `synchronized(this)`；校验顺序 404 → 402 → 403，全部通过后才 `nextPlayerId++`（失败不占号、不复用）；`AuthDispatcher`：`PING|<t>`→`PONG|<t>`（缺字段 400）、`LOGIN` 缺字段 400、其他已解码消息未登录回 `ERROR|401|<req>|请先登录`、已登录暂不回包、解码失败与畸形计数留给 S-05；`onDisconnected` 中调用 `logout` 释放昵称并 `setSession(null)`。
+
+**注意事项：**
+- 对应任务：S-02（进行中，PR 待合并）；AI 会话记录：2026-12-20-006。
+- 未修改任何协议消息类型与字段；未修改 `bnb.common`；未实现 S-03/S-04、S-05 完整路由、S-06 或客户端；未创建 Room 占位类。
+- `Session` 绑定为登录态唯一真源：`isLoggedIn() == (getSession() != null)`；S-01 的 `markLoggedIn()` 已移除。
+- 解码失败在 S-02 最小分发中仅忽略（`Message.decode` 记录 WARNING 日志），`ERROR|400||…` 应答与畸形计数待 S-05 实现。
+- 仅在 S-02 完成而 S-04/S-05 尚未实现时：登录成功后除 `PING`/`LOGIN` 外的消息暂只记录日志、不回包（中间状态）。
+- 关于"用IDEA写代码"：本会话在命令行完成编写与验证；源码为标准 `src/bnb/...` 包目录、JDK 17 纯 Java、无 IDE 专属文件，可在 IntelliJ IDEA 中直接打开仓库根目录并设置 `src`/`test` 源根后运行。
+
+**验证记录：**
+- `cmd /c scripts\test.bat` 与 `bash scripts/test.sh` 均通过、退出码 0；共 8 个测试类 + 2 个自测入口：GameConfigTest 76、MessageTest 203、MapCodecTest 46、ClientConnectionTest 97、ConnectionRegistryTest 127、ServerMainTest 55、**LobbyManagerTest 129**、**LoginFlowTest 179**、Message 自测 22、MapCodec 自测 7，失败均为 0；
+- 新增 2 个测试类连续运行 5 轮全部通过（含并发同名登录用例）；
+- `javac -encoding UTF-8 -Xlint:all` 编译源码与测试无警告；
+- 覆盖：登录成功 1/2/3 递增 id 与 trim、非法昵称 402（网络 + 直接 API 含 `|` `;` `=` `:` `,` 等）、重名 403（区分大小写、trim 后比较）、已登录再登录 404 原会话不变、失败不耗号且连接可用、断线后同名重登新 id、并发同名 TCP 10 轮 + 直接调用 10 轮仅一个成功、PING 正常、未登录其他消息 401、缺字段 400、登录后不被 10 秒登录超时关闭（未登录连接同一时刻仍按 10 秒关闭）、每 5 秒 PING 模拟存活 35 秒与心跳超时 `KICKED|HEARTBEAT_TIMEOUT` 释放昵称；
+- `out/`、`out-test/` 未入库。
+
+---
+
 ### [2026-12-20] #7 实现服务端启动、连接管理与心跳（S-01）
 
 **修改人：** liumq

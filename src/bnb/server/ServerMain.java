@@ -1,8 +1,8 @@
 package bnb.server;
 
 import bnb.common.GameConfig;
-import bnb.common.Message;
-import bnb.common.MessageType;
+import bnb.server.lobby.AuthDispatcher;
+import bnb.server.lobby.LobbyManager;
 import bnb.server.net.ClientConnection;
 import bnb.server.net.ConnectionListener;
 import bnb.server.net.ConnectionRegistry;
@@ -39,9 +39,9 @@ import java.util.logging.Logger;
  *       {@code KICKED|SERVER_SHUTDOWN} 并等待写线程尽量发出 → 超时兜底强制关闭 → 结束。</li>
  * </ul>
  *
- * <p><b>消息处理</b>：S-02（登录）与 S-05（消息路由）尚未实现，默认监听器只做两件事：
- * 应答 {@code PING}（回显 {@code PONG}）与记录其他消息类型；<b>不会</b>将会话标记为已登录
- * （{@link ClientConnection#markLoggedIn()} 留给 S-02 的登录处理器调用，测试可注入）。
+ * <p><b>消息处理</b>：S-02 起默认监听器为 {@link AuthDispatcher}（最小认证分发：{@code PING}→{@code PONG}、
+ * {@code LOGIN}→{@link LobbyManager}、未登录时其他已解码消息回 401；房间/大厅/对局分发与畸形计数留给 S-05
+ * {@code MessageRouter}）。默认构造的服务端持有自己的 {@link LobbyManager}（{@link #getLobbyManager()}）。
  */
 public final class ServerMain {
 
@@ -65,6 +65,9 @@ public final class ServerMain {
     /** 毫秒时钟（可注入，默认系统时钟）。 */
     private final LongSupplier clock;
 
+    /** 会话管理器（仅默认构造 / 显式注入 LobbyManager 时非 null；自定义 ConnectionListener 时为 null）。 */
+    private final LobbyManager lobbyManager;
+
     /** stop() 执行完毕（含连接关闭）后归零。 */
     private final CountDownLatch terminated = new CountDownLatch(1);
 
@@ -82,12 +85,24 @@ public final class ServerMain {
     private volatile Thread acceptThread;
 
     /**
-     * 使用指定端口、默认最小监听器与系统时钟创建服务端（不启动，需调用 {@link #start()}）。
+     * 使用指定端口、默认认证分发器（{@link AuthDispatcher} + 自有 {@link LobbyManager}）与系统时钟创建服务端
+     * （不启动，需调用 {@link #start()}）。
      *
      * @param port 监听端口（0–65535；0 表示系统分配临时端口）
      */
     public ServerMain(int port) {
-        this(port, defaultListener(), System::currentTimeMillis);
+        this(port, new LobbyManager(), System::currentTimeMillis);
+    }
+
+    /**
+     * 使用指定端口、注入的 {@link LobbyManager}（配 {@link AuthDispatcher}）与可注入时钟创建服务端。
+     *
+     * @param port         监听端口（0–65535；0 表示系统分配临时端口）
+     * @param lobbyManager 会话管理器
+     * @param clock        毫秒时钟
+     */
+    public ServerMain(int port, LobbyManager lobbyManager, LongSupplier clock) {
+        this(port, new AuthDispatcher(Objects.requireNonNull(lobbyManager, "lobbyManager")), clock, lobbyManager);
     }
 
     /**
@@ -98,12 +113,22 @@ public final class ServerMain {
      * @param clock    毫秒时钟
      */
     public ServerMain(int port, ConnectionListener listener, LongSupplier clock) {
+        this(port, listener, clock, null);
+    }
+
+    private ServerMain(int port, ConnectionListener listener, LongSupplier clock, LobbyManager lobbyManager) {
         if (port < 0 || port > 65535) {
             throw new IllegalArgumentException("端口超出范围（0–65535）：" + port);
         }
         this.requestedPort = port;
         this.listener = Objects.requireNonNull(listener, "listener");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.lobbyManager = lobbyManager;
+    }
+
+    /** 返回本服务端的会话管理器；使用自定义 {@link ConnectionListener} 构造时为 null。 */
+    public LobbyManager getLobbyManager() {
+        return lobbyManager;
     }
 
     // ==================== 启动入口 ====================
@@ -346,34 +371,4 @@ public final class ServerMain {
         }
     }
 
-    /**
-     * S-01 默认的最小连接监听器（占位）：
-     * 解码文本并应答 PING（回显 PONG），其他类型只记录日志。
-     * 不实现登录校验、会话分配、房间与对局路由（由 S-02、S-04、S-05、S-06 等实现，届时由 MessageRouter 替换）。
-     */
-    private static ConnectionListener defaultListener() {
-        return new ConnectionListener() {
-            @Override
-            public void onLine(ClientConnection conn, String rawLine) {
-                Message.DecodeResult result = Message.decode(rawLine);
-                if (!result.success()) {
-                    // 解码失败已由 Message.decode 写入 WARNING 日志；S-05 路由实现后将改为回 ERROR|400||...
-                    return;
-                }
-                Message msg = result.message();
-                if (msg.getType() == MessageType.PING && msg.getFieldCount() >= 1) {
-                    conn.send(new Message(MessageType.PONG, msg.getField(0)));
-                } else {
-                    LOGGER.info(() -> "连接 #" + conn.getId() + " 消息 " + msg.getType()
-                            + " 暂未处理（S-01 仅提供连接层，登录/大厅/对局由后续任务实现）");
-                }
-            }
-
-            @Override
-            public void onDisconnected(ClientConnection conn) {
-                LOGGER.info(() -> "连接 #" + conn.getId() + " 已断开（" + conn.getRemoteAddress()
-                        + "，原因 " + conn.getCloseReason() + "）");
-            }
-        };
-    }
 }

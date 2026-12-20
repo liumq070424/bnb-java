@@ -4,6 +4,7 @@ import bnb.common.GameConfig;
 import bnb.common.Message;
 import bnb.common.MessageType;
 import bnb.server.ServerTestSupport.ClientSocket;
+import bnb.server.lobby.Session;
 import bnb.server.ServerTestSupport.MutableClock;
 import bnb.server.ServerTestSupport.RecordingListener;
 import bnb.server.net.ClientConnection;
@@ -169,7 +170,8 @@ public final class ServerMainTest {
             client.send("PING|777\n");
             assertEquals("默认监听器回显 PONG|777", "PONG|777", client.readLine(3000));
             ClientConnection conn = server.getRegistry().snapshot().get(0);
-            check("S-01 不提前实现登录：连接仍为未登录", !conn.isLoggedIn(), "loggedIn 应为 false");
+            check("PING 不会建立会话：连接仍为未登录", !conn.isLoggedIn() && conn.getSession() == null,
+                    "session 应为 null");
         } finally {
             server.stop();
         }
@@ -227,7 +229,7 @@ public final class ServerMainTest {
         try (ClientSocket client = new ClientSocket(server.getPort())) {
             check("连接登记", ServerTestSupport.waitUntil(() -> server.getRegistry().size() == 1, 3000), "未登记");
             ClientConnection conn = server.getRegistry().snapshot().get(0);
-            conn.markLoggedIn(); // 模拟 S-02 完成登录
+            conn.setSession(new Session(1, "tester", conn)); // 模拟 S-02 登录成功后的会话绑定
             clock.advance(GameConfig.HEARTBEAT_TIMEOUT_MS);
             check("调度器触发心跳超时关闭", listener.awaitDisconnects(1, 5000), "5 秒内未关闭");
             assertEquals("关闭原因 HEARTBEAT_TIMEOUT", "HEARTBEAT_TIMEOUT", conn.getCloseReason());

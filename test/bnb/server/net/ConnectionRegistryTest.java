@@ -3,6 +3,7 @@ package bnb.server.net;
 import bnb.common.GameConfig;
 import bnb.common.Message;
 import bnb.common.MessageType;
+import bnb.server.lobby.Session;
 import bnb.server.ServerTestSupport;
 import bnb.server.ServerTestSupport.ClientSocket;
 import bnb.server.ServerTestSupport.MutableClock;
@@ -106,8 +107,11 @@ public final class ConnectionRegistryTest {
              ClientSocket client = server.connect()) {
             assertTrue("连接登记", server.awaitConnections(1, 3000));
             ClientConnection conn = server.registry().snapshot().get(0);
-            conn.markLoggedIn();
+            bindTestSession(conn);
             assertTrue("isLoggedIn", conn.isLoggedIn());
+
+            client.send("PING|0\n");
+            assertTrue("模拟登录后活动送达", server.listener().awaitLines(1, 3000));
 
             assertEquals("已登录连接在建立后 10 秒不因登录超时关闭", 0,
                     server.registry().checkTimeouts(t0 + GameConfig.LOGIN_TIMEOUT_MS));
@@ -127,7 +131,7 @@ public final class ConnectionRegistryTest {
             assertTrue("连接登记", server.awaitConnections(1, 3000));
             ClientConnection conn = server.registry().snapshot().get(0);
             RecordingListener listener = server.listener();
-            conn.markLoggedIn();
+            bindTestSession(conn);
 
             clock.set(t0 + 1_000L);
             client.send("PING|1\n");
@@ -160,7 +164,7 @@ public final class ConnectionRegistryTest {
             assertTrue("连接登记", server.awaitConnections(1, 3000));
             ClientConnection conn = server.registry().snapshot().get(0);
             RecordingListener listener = server.listener();
-            conn.markLoggedIn();
+            bindTestSession(conn);
 
             // 第 2 秒收到一次非空报文
             clock.set(t0 + 2_000L);
@@ -191,7 +195,7 @@ public final class ConnectionRegistryTest {
             assertTrue("连接登记", server.awaitConnections(1, 3000));
             ClientConnection conn = server.registry().snapshot().get(0);
             RecordingListener listener = server.listener();
-            conn.markLoggedIn();
+            bindTestSession(conn);
 
             // 每 5 秒一个周期：发送 PING → 收到 PONG → 立即做一次超时检查（模拟最小调度器每秒调用）
             for (int step = 1; step <= 7; step++) {
@@ -238,6 +242,7 @@ public final class ConnectionRegistryTest {
             clock.set(t0 + GameConfig.LOGIN_TIMEOUT_MS);
             assertEquals("时钟到达时限：无参 checkTimeouts() 关闭 1 个连接", 1, server.registry().checkTimeouts());
             assertTrue("已关闭", conn.isClosed());
+            assertTrue("客户端直接 EOF（未发送 KICKED）", client.expectEof(2000));
         }
     }
 
@@ -268,6 +273,7 @@ public final class ConnectionRegistryTest {
             assertTrue("连接 1 已关闭", conn1.isClosed());
             assertTrue("连接 2 仍存活", !conn2.isClosed());
             assertTrue("连接 1 断线回调", listener.awaitDisconnectOf(conn1.getId(), 3000));
+            assertTrue("连接 1 客户端直接 EOF（未发送 KICKED）", client1.expectEof(2000));
 
             // 连接 2 在 t0 + 15s 到达登录时限
             assertEquals("连接 2 到达时限前不关闭", 0,
@@ -277,9 +283,13 @@ public final class ConnectionRegistryTest {
             assertTrue("连接 2 已关闭", conn2.isClosed());
             assertTrue("连接 2 断线回调", listener.awaitDisconnectOf(conn2.getId(), 3000));
 
-            client1.close();
             client2.close();
         }
+    }
+
+    /** 为连接绑定测试会话（登录态唯一真源为 ClientConnection.session）。 */
+    private static void bindTestSession(ClientConnection conn) {
+        conn.setSession(new Session(1, "tester", conn));
     }
 
     // ---------------- 断言工具 ----------------

@@ -3,6 +3,7 @@ package bnb.server.net;
 import bnb.common.GameConfig;
 import bnb.common.Message;
 import bnb.common.MessageType;
+import bnb.server.lobby.Session;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -41,11 +42,13 @@ import java.util.logging.Logger;
  *       无论何种方式，{@link ConnectionListener#onDisconnected} 都只回调一次（在读线程退出时）。</li>
  * </ul>
  *
- * <p><b>登录态</b>：接口约定 §7.2 的 {@code Session} 绑定留给 S-02（登录会话管理）。
- * 本类只保存最小登录标记 {@link #isLoggedIn()} / {@link #markLoggedIn()}：
- * 未登录连接受登录时限约束（自 {@link #getCreatedAt()} 起 {@link GameConfig#LOGIN_TIMEOUT_MS}），
- * 标记为已登录后受心跳超时约束（自 {@link #getLastActivityAt()} 起 {@link GameConfig#HEARTBEAT_TIMEOUT_MS}）。
- * 超时判定本身由 {@link ConnectionRegistry#checkTimeouts(long)} 完成，本类不启动任何计时线程。
+ * <p><b>登录态</b>：以本连接的 {@link #getSession()} 为唯一真源（接口约定 §7.2）——
+ * {@link #isLoggedIn()} 即 {@code getSession() != null}；{@link Session} 由
+ * {@code bnb.server.lobby.LobbyManager.login(...)} 在登录成功后通过 {@link #setSession(Session)} 绑定，
+ * 登出 / 断线清理时解绑为 {@code null}。未登录连接受登录时限约束（自 {@link #getCreatedAt()} 起
+ * {@link GameConfig#LOGIN_TIMEOUT_MS}），已登录连接受心跳超时约束（自 {@link #getLastActivityAt()} 起
+ * {@link GameConfig#HEARTBEAT_TIMEOUT_MS}）。超时判定本身由 {@link ConnectionRegistry#checkTimeouts(long)}
+ * 完成，本类不启动任何计时线程。
  *
  * <p>实例由 {@link ConnectionRegistry#register(Socket, ConnectionListener)} 创建并启动线程。
  */
@@ -86,8 +89,8 @@ public final class ClientConnection {
     /** 最近一次收到非空文本行的时刻（毫秒）；建立时为 createdAt。 */
     private volatile long lastActivityAt;
 
-    /** 最小登录态：S-02 完成登录校验后调用 markLoggedIn()；S-01 中供测试注入。 */
-    private volatile boolean loggedIn;
+    /** 已登录会话（登录态唯一真源）：未登录为 null；由 LobbyManager 在登录成功时绑定、登出/断线时解绑。 */
+    private volatile Session session;
 
     /** 关闭原因（日志 / 测试观测用）：如 CLOSED、PROTOCOL_ERROR、HEARTBEAT_TIMEOUT、LOGIN_TIMEOUT、SEND_QUEUE_FULL 等。 */
     private volatile String closeReason = "";
@@ -158,23 +161,30 @@ public final class ClientConnection {
         return lastActivityAt;
     }
 
-    // ==================== 最小登录态（S-01；Session 绑定留待 S-02） ====================
+    // ==================== 登录态（S-02：Session 为唯一真源，接口约定 §7.2） ====================
 
-    /** 连接是否已标记为登录（S-02 完成登录校验后调用 {@link #markLoggedIn()}）。 */
-    public boolean isLoggedIn() {
-        return loggedIn;
+    /**
+     * 返回当前绑定的登录会话；未登录返回 {@code null}。
+     */
+    public Session getSession() {
+        return session;
     }
 
     /**
-     * 标记该连接已完成登录（最小登录态）。
+     * 绑定 / 解绑登录会话（登录态唯一真源）。
      *
-     * <p>S-02 实现登录处理器后调用；S-01 阶段仅供测试注入。标记后登录时限不再适用，改由心跳超时约束。
-     * 连接已关闭时忽略。
+     * <p>由 {@code bnb.server.lobby.LobbyManager} 调用：{@link #login} 成功时绑定新会话；登出或断线清理时传入
+     * {@code null} 解绑。{@code isLoggedIn()} 直接以 {@code session != null} 判定。
+     *
+     * @param session 登录会话；{@code null} 表示未登录
      */
-    public void markLoggedIn() {
-        if (!closing.get()) {
-            loggedIn = true;
-        }
+    public void setSession(Session session) {
+        this.session = session;
+    }
+
+    /** 连接当前是否已登录：等价于 {@code getSession() != null}。 */
+    public boolean isLoggedIn() {
+        return session != null;
     }
 
     // ==================== 只读状态（日志 / 测试 / 注册表使用） ====================
