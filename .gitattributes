@@ -1,0 +1,15 @@
+# 文本文件统一使用 LF 换行，Windows 批处理保留 CRLF
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制文件
+*.docx binary
+*.mp4 binary
+*.mov binary
+*.wav binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.jar binary
