@@ -3,6 +3,7 @@ package bnb.server.lobby;
 import bnb.common.GameConfig;
 import bnb.common.Message;
 import bnb.common.MessageType;
+import bnb.server.game.GameScheduler;
 import bnb.server.net.ClientConnection;
 import bnb.server.net.RequestException;
 
@@ -11,6 +12,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -56,6 +59,40 @@ public final class LobbyManager {
 
     /** 下一个待分配的房间号（从 1 开始；仅创建房间时自增，房间销毁后不复用）。 */
     private int nextRoomId = 1;
+
+    /** 共享对局调度器（由 ServerMain 在启动时注入；所有房间的 GameRoom 共用）。 */
+    private volatile GameScheduler gameScheduler;
+
+    /** 每局地图随机种子生成器（默认每局生成新随机种子；测试可注入固定序列）。 */
+    private volatile LongSupplier gameSeedSupplier = () -> ThreadLocalRandom.current().nextLong();
+
+    /**
+     * 设置共享对局调度器（由 {@code ServerMain} 在启动时调用；也可供测试注入手动调度器）。
+     *
+     * @param gameScheduler 共享调度器，可为 null
+     */
+    public void setGameScheduler(GameScheduler gameScheduler) {
+        this.gameScheduler = gameScheduler;
+    }
+
+    /** 返回当前共享对局调度器（未接入时为 null）。 */
+    public GameScheduler getGameScheduler() {
+        return gameScheduler;
+    }
+
+    /**
+     * 设置每局地图随机种子生成器（测试注入用）。默认实现每局产生一个新的随机 long。
+     *
+     * @param supplier 种子生成器，不能为 null
+     */
+    public void setGameSeedSupplier(LongSupplier supplier) {
+        this.gameSeedSupplier = Objects.requireNonNull(supplier, "supplier");
+    }
+
+    /** 生成下一局的随机种子（由 {@link Room} 在开局时调用）。 */
+    long nextGameSeed() {
+        return gameSeedSupplier.getAsLong();
+    }
 
     /**
      * 处理登录（接口约定 §7.4）。

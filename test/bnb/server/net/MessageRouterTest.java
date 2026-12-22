@@ -90,35 +90,36 @@ public final class MessageRouterTest {
             assertEquals("房主 START_GAME → c1 收到 GAME_START", start, c1.readLine(3000));
             assertEquals("房主 START_GAME → c2 收到 GAME_START", start, c2.readLine(3000));
 
-            // PLAYING 阶段 MOVE / BOMB 交给 Room.deliverInput（当前空实现），无回包且连接保持可用
+            // PLAYING 阶段 MOVE / BOMB 交给 Room.deliverInput（当前 GameRoom 空处理）；STATE 会持续到达，
+            // 断言“没有非 STATE 的应答报文”且连接保持可用
             c1.send("MOVE|U|1\n");
             c1.send("MOVE|D|0\n");
             c2.send("BOMB\n");
-            assertNoMessage(c1, "PLAYING 下合法 MOVE 无回包");
-            assertNoMessage(c2, "PLAYING 下 BOMB 无回包");
-            assertEquals("输入后 PING 仍正常（c1）", "PONG|1", request(c1, "PING|1"));
-            assertEquals("输入后 PING 仍正常（c2）", "PONG|2", request(c2, "PING|2"));
+            assertNoNonStateMessage(c1, "PLAYING 下合法 MOVE 不产生非 STATE 回包");
+            assertNoNonStateMessage(c2, "PLAYING 下 BOMB 不产生非 STATE 回包");
+            assertEquals("输入后 PING 仍正常（c1）", "PONG|1", requestNonState(c1, "PING|1"));
+            assertEquals("输入后 PING 仍正常（c2）", "PONG|2", requestNonState(c2, "PING|2"));
 
             c1.send("CHAT|大家好\n");
-            assertEquals("聊天广播 c1", "CHAT|1|alice|大家好", c1.readLine(3000));
-            assertEquals("聊天广播 c2", "CHAT|1|alice|大家好", c2.readLine(3000));
+            assertEquals("聊天广播 c1", "CHAT|1|alice|大家好", readNonState(c1, 3000));
+            assertEquals("聊天广播 c2", "CHAT|1|alice|大家好", readNonState(c2, 3000));
 
             c2.send("CHAT|hi there\n");
-            assertEquals("聊天广播（发送者本人）", "CHAT|2|bob|hi there", c2.readLine(3000));
-            assertEquals("聊天广播（其他成员）", "CHAT|2|bob|hi there", c1.readLine(3000));
+            assertEquals("聊天广播（发送者本人）", "CHAT|2|bob|hi there", readNonState(c2, 3000));
+            assertEquals("聊天广播（其他成员）", "CHAT|2|bob|hi there", readNonState(c1, 3000));
 
-            assertError("PLAYING 中 BACK_TO_ROOM → 417", request(c1, "BACK_TO_ROOM"), "417", "BACK_TO_ROOM");
-            assertError("PLAYING 中 READY → 417", request(c2, "READY|1"), "417", "READY");
-            assertEquals("PLAYING 房间列表", "ROOM_LIST|1,好友房,2,4,PLAYING,1", request(c1, "LIST_ROOMS"));
+            assertError("PLAYING 中 BACK_TO_ROOM → 417", requestNonState(c1, "BACK_TO_ROOM"), "417", "BACK_TO_ROOM");
+            assertError("PLAYING 中 READY → 417", requestNonState(c2, "READY|1"), "417", "READY");
+            assertEquals("PLAYING 房间列表", "ROOM_LIST|1,好友房,2,4,PLAYING,1", requestNonState(c1, "LIST_ROOMS"));
 
             c1.send("LEAVE_ROOM\n");
-            assertEquals("c1 主动离开收到 ROOM_LEFT", "ROOM_LEFT|1", c1.readLine(3000));
-            assertEquals("c2 收到房主转移 ROOM_UPDATE", "ROOM_UPDATE|1|好友房|2|2:bob:0", c2.readLine(3000));
+            assertEquals("c1 主动离开收到 ROOM_LEFT", "ROOM_LEFT|1", readNonState(c1, 3000));
+            assertEquals("c2 收到房主转移 ROOM_UPDATE", "ROOM_UPDATE|1|好友房|2|2:bob:0", readNonState(c2, 3000));
 
             c2.send("LEAVE_ROOM\n");
-            assertEquals("最后一人 c2 收到 ROOM_LEFT", "ROOM_LEFT|1", c2.readLine(3000));
-            assertEquals("房间销毁后列表为空", "ROOM_LIST|", request(c1, "LIST_ROOMS"));
-            assertEquals("离开房间后连接仍可用", "PONG|3", request(c2, "PING|3"));
+            assertEquals("最后一人 c2 收到 ROOM_LEFT", "ROOM_LEFT|1", readNonState(c2, 3000));
+            assertEquals("房间销毁后列表为空", "ROOM_LIST|", requestNonState(c1, "LIST_ROOMS"));
+            assertEquals("离开房间后连接仍可用", "PONG|3", requestNonState(c2, "PING|3"));
         } finally {
             server.stop();
         }
@@ -283,27 +284,27 @@ public final class MessageRouterTest {
             assertEquals("开局 c3 收到 GAME_START", start, c3.readLine(3000));
             assertEquals("开局 c4 收到 GAME_START", start, c4.readLine(3000));
 
-            assertError("PLAYING 中第 5 人 JOIN → 413", request(c5, "JOIN|1"), "413", "JOIN");
-            assertError("PLAYING 中房主再次 START_GAME → 417", request(c1, "START_GAME"), "417", "START_GAME");
-            assertError("PLAYING 中 READY → 417", request(c2, "READY|0"), "417", "READY");
+            assertError("PLAYING 中第 5 人 JOIN → 413", requestNonState(c5, "JOIN|1"), "413", "JOIN");
+            assertError("PLAYING 中房主再次 START_GAME → 417", requestNonState(c1, "START_GAME"), "417", "START_GAME");
+            assertError("PLAYING 中 READY → 417", requestNonState(c2, "READY|0"), "417", "READY");
 
             assertEquals("房间列表包含 r1（PLAYING，4 人）", "ROOM_LIST|1,r1,4,4,PLAYING,1",
-                    request(c5, "LIST_ROOMS"));
+                    requestNonState(c5, "LIST_ROOMS"));
 
-            // c2 主动离开 → ROOM_UPDATE 广播；房主仍为 c1
+            // c2 主动离开 → ROOM_UPDATE 广播；房主仍为 c1（期间穿插的 STATE 由 readNonState 跳过）
             c2.send("LEAVE_ROOM\n");
-            assertEquals("c2 收到 ROOM_LEFT", "ROOM_LEFT|1", c2.readLine(3000));
+            assertEquals("c2 收到 ROOM_LEFT", "ROOM_LEFT|1", readNonState(c2, 3000));
             String afterLeave = "1:alice:0;3:carol:1;4:dave:1";
-            assertEquals("c1 收到成员变化", "ROOM_UPDATE|1|r1|1|" + afterLeave, c1.readLine(3000));
-            assertEquals("c3 收到成员变化", "ROOM_UPDATE|1|r1|1|" + afterLeave, c3.readLine(3000));
-            assertEquals("c4 收到成员变化", "ROOM_UPDATE|1|r1|1|" + afterLeave, c4.readLine(3000));
+            assertEquals("c1 收到成员变化", "ROOM_UPDATE|1|r1|1|" + afterLeave, readNonState(c1, 3000));
+            assertEquals("c3 收到成员变化", "ROOM_UPDATE|1|r1|1|" + afterLeave, readNonState(c3, 3000));
+            assertEquals("c4 收到成员变化", "ROOM_UPDATE|1|r1|1|" + afterLeave, readNonState(c4, 3000));
 
             // c1 离开 → 房主转移给最早加入的 c3（新主机准备状态清零，c4 保持已准备）
             c1.send("LEAVE_ROOM\n");
-            assertEquals("c1 收到 ROOM_LEFT", "ROOM_LEFT|1", c1.readLine(3000));
+            assertEquals("c1 收到 ROOM_LEFT", "ROOM_LEFT|1", readNonState(c1, 3000));
             String afterHostLeave = "3:carol:0;4:dave:1";
-            assertEquals("c3 收到房主转移", "ROOM_UPDATE|1|r1|3|" + afterHostLeave, c3.readLine(3000));
-            assertEquals("c4 收到房主转移", "ROOM_UPDATE|1|r1|3|" + afterHostLeave, c4.readLine(3000));
+            assertEquals("c3 收到房主转移", "ROOM_UPDATE|1|r1|3|" + afterHostLeave, readNonState(c3, 3000));
+            assertEquals("c4 收到房主转移", "ROOM_UPDATE|1|r1|3|" + afterHostLeave, readNonState(c4, 3000));
 
             // c5 创建第二个房间，列表按房间号排序；已在房间时 JOIN 1 → 410
             c5.send("CREATE_ROOM|r2\n");
@@ -311,7 +312,7 @@ public final class MessageRouterTest {
             assertEquals("c5 创建 r2 ROOM_UPDATE", "ROOM_UPDATE|2|r2|5|5:erin:0", c5.readLine(3000));
             assertError("已在房间 JOIN 1 → 410", request(c5, "JOIN|1"), "410", "JOIN");
             assertEquals("房间列表按房间号升序",
-                    "ROOM_LIST|1,r1,2,4,PLAYING,3;2,r2,1,4,WAITING,5", request(c5, "LIST_ROOMS"));
+                    "ROOM_LIST|1,r1,2,4,PLAYING,3;2,r2,1,4,WAITING,5", requestNonState(c5, "LIST_ROOMS"));
             c5.send("LEAVE_ROOM\n");
             assertEquals("c5 离开 r2 收到 ROOM_LEFT", "ROOM_LEFT|2", c5.readLine(3000));
         } finally {
@@ -496,6 +497,35 @@ public final class MessageRouterTest {
     private static String request(ClientSocket client, String line) throws IOException {
         client.send(line + "\n");
         return client.readLine(3000);
+    }
+
+    /** 发送请求并返回下一条非 STATE 报文（对局开始后 STATE 每 40ms 持续广播，按需跳过）。 */
+    private static String requestNonState(ClientSocket client, String line) throws IOException {
+        client.send(line + "\n");
+        return readNonState(client, 3000);
+    }
+
+    /** 读取下一条非 STATE 报文；超时或连接关闭返回 null。 */
+    private static String readNonState(ClientSocket client, long timeoutMs) {
+        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        while (true) {
+            long remainingMs = (deadline - System.nanoTime()) / 1_000_000L;
+            if (remainingMs <= 0) {
+                return null;
+            }
+            String line = client.readLine(remainingMs);
+            if (line == null) {
+                return null;
+            }
+            if (!line.startsWith("STATE|")) {
+                return line;
+            }
+        }
+    }
+
+    private static void assertNoNonStateMessage(ClientSocket client, String label) {
+        String extra = readNonState(client, 200);
+        check(label, extra == null, "收到非 STATE 报文: " + extra);
     }
 
     private static void assertNoMessage(ClientSocket client, String label) {

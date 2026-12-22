@@ -3,6 +3,9 @@ package bnb.server.lobby;
 import bnb.common.GameConfig;
 import bnb.common.Message;
 import bnb.common.MessageType;
+import bnb.server.game.GameRoom;
+import bnb.server.game.GameScheduler;
+import bnb.server.game.Member;
 import bnb.server.net.RequestException;
 
 import java.util.ArrayList;
@@ -35,15 +38,16 @@ public final class Room {
     }
 
     /**
-     * 对局启动钩子（S-06 {@code GameRoom} / {@code GameScheduler} 的接入点）。
+     * 对局启动观察钩子（S-04 过渡接口，保留给测试与外部观察）。
      *
-     * <p>{@link #requestStart(Session)} 校验通过、状态切为 {@link RoomState#PLAYING} 并向全体成员
-     * 广播 {@code GAME_START|3000|180000} 后，在 Room 锁外回调本接口。S-06 实现前默认不注册（空操作）。
+     * <p>{@link #requestStart(Session)} 校验通过后始终创建 {@link GameRoom} 并注册到共享
+     * {@link GameScheduler}（正式启动入口）；随后在 Room 锁外额外回调本接口（若已注册）。
+     * 本钩子不是唯一启动入口，不注册也不影响对局正常启动。
      */
     @FunctionalInterface
     public interface GameStartListener {
         /**
-         * 房间已开始对局（状态已置为 PLAYING，GAME_START 已入队）。
+         * 房间已开始对局（状态已置为 PLAYING，GAME_START 已入队，GameRoom 已创建并注册）。
          *
          * @param room 已进入 PLAYING 的房间
          */
@@ -77,8 +81,14 @@ public final class Room {
     /** 是否已销毁（全员离开后置位；之后不再允许加入）。 */
     private boolean destroyed = false;
 
-    /** 对局启动钩子（S-06 接入；默认 null 表示空操作）。 */
+    /** 对局启动钩子（S-04 过渡接口；默认 null 表示空操作；不影响 GameRoom 正式启动）。 */
     private GameStartListener gameStartListener;
+
+    /** 当前对局实例（S-06；WAITING 阶段为 null，取消/重置后清空）。 */
+    private volatile GameRoom gameRoom;
+
+    /** 对局代次：每次开局/取消/重置递增，用于过滤旧 GameRoom 的迟到广播。 */
+    private long gameGeneration = 0;
 
     /**
      * 创建房间（由 {@link LobbyManager#createRoom(Session, String)} 调用，初始无成员）。
@@ -166,6 +176,11 @@ public final class Room {
                 state, host == null ? 0 : host.getPlayerId());
     }
 
+    /** 返回当前对局实例（S-06 接入后非空；未开局或已取消/重置时为 null）。 */
+    public GameRoom getGameRoom() {
+        return gameRoom;
+    }
+
     /** 注册对局启动钩子（S-06 接入；传 null 表示空操作）。 */
     public synchronized void setGameStartListener(GameStartListener listener) {
         this.gameStartListener = listener;
@@ -240,6 +255,7 @@ public final class Room {
         }
         LeaveReason effectiveReason = reason == null ? LeaveReason.DISCONNECTED : reason;
         boolean becameEmpty;
+        GameRoom gameToCancel = null;
         synchronized (this) {
             int index = members.indexOf(s);
             if (index < 0) {
@@ -266,12 +282,18 @@ public final class Room {
             becameEmpty = members.isEmpty();
             if (becameEmpty) {
                 destroyed = true;
+                gameGeneration++;
+                gameToCancel = gameRoom;
+                gameRoom = null;
             } else {
                 broadcastRoomUpdateLocked();
             }
             if (effectiveReason == LeaveReason.VOLUNTARY) {
                 s.getConnection().send(new Message(MessageType.ROOM_LEFT, String.valueOf(roomId)));
             }
+        }
+        if (gameToCancel != null) {
+            gameToCancel.cancel();
         }
         if (becameEmpty) {
             lobbyManager.onRoomEmpty(this);
@@ -311,8 +333,10 @@ public final class Room {
      *
      * <p>校验顺序：成员关系（414）→ 房主权限（415）→ 房间状态 WAITING（417）→
      * 人数在 {@code MIN_PLAYERS_TO_START} ~ {@code MAX_PLAYERS_PER_ROOM} 且所有非房主成员均已准备（416）。
-     * 通过后状态置为 {@link RoomState#PLAYING}，向全体成员广播
-     * {@code GAME_START|3000|180000}，然后在 Room 锁外回调已注册的 {@link GameStartListener}（S-06 接入点）。
+     * 通过后：创建 {@link GameRoom}（成员按加入顺序 / 槽位、使用新生成的随机种子、地图由
+     * {@code GameMap.createDefault(seed)} 生成）→ 状态置为 {@link RoomState#PLAYING} →
+     * 向全体成员广播 {@code GAME_START|3000|180000} → 注册到共享 {@link GameScheduler}；
+     * 随后在 Room 锁外回调已注册的 {@link GameStartListener}（过渡钩子，非唯一启动入口）。
      *
      * @param s 发起请求的会话
      * @throws RequestException 414 不是本房间成员 / 415 不是房主 / 417 非等待阶段 / 416 开局条件不满足
@@ -338,15 +362,28 @@ public final class Room {
                             "无法开始：至少 2 人且所有其他玩家都已准备");
                 }
             }
+            final long generation = gameGeneration + 1;
+            List<Member> gameMembers = new ArrayList<>(members.size());
+            for (Session member : members) {
+                gameMembers.add(new Member(member.getPlayerId(), member.getName()));
+            }
+            long seed = lobbyManager.nextGameSeed();
+            GameRoom game = new GameRoom(gameMembers, seed, msg -> broadcastGameMessage(generation, msg));
+            gameGeneration = generation;
+            gameRoom = game;
             state = RoomState.PLAYING;
             returned.clear();
             Message start = new Message(MessageType.GAME_START,
                     String.valueOf(GameConfig.COUNTDOWN_MS),
                     String.valueOf(GameConfig.ROUND_TIME_LIMIT_MS));
             broadcastLocked(start);
+            GameScheduler scheduler = lobbyManager.getGameScheduler();
+            if (scheduler != null) {
+                scheduler.register(game);
+            }
             listener = gameStartListener;
         }
-        // 真正启动 GameRoom / 注册调度器由 S-06 通过该钩子接入；锁外回调，避免持锁执行外部逻辑
+        // 过渡钩子：锁外回调，不影响 GameRoom 已正式创建并注册
         if (listener != null) {
             listener.onGameStart(this);
         }
@@ -389,16 +426,20 @@ public final class Room {
     }
 
     /**
-     * 输入事件入口（S-05 路由层转交，S-06 接入对局处理）。
+     * 输入事件入口（S-05 路由层转交，S-06 接入当前 {@link GameRoom} 输入队列）。
      *
-     * <p>当前为空实现：仅由 {@code MessageRouter} 在房间处于 {@link RoomState#PLAYING} 时调用，
-     * 将 {@code MOVE} / {@code BOMB} 交给未来 S-06 的 {@code GameRoom} 输入队列；不阻塞、无返回。
+     * <p>由 {@code MessageRouter} 在房间处于 {@link RoomState#PLAYING} 时调用，非阻塞地投递到当前
+     * {@link GameRoom#enqueueInput(int, Message)}；倒计时阶段事件由 GameRoom 在 tick 开头丢弃、不缓存。
+     * 当前无对局实例时静默忽略。
      *
      * @param playerId 操作者玩家编号（取自会话，不信任报文）
      * @param msg      客户端输入消息（{@code MOVE} / {@code BOMB}）
      */
     public void deliverInput(int playerId, Message msg) {
-        // S-06: 转交 gameRoom.enqueueInput(playerId, msg)
+        GameRoom current = gameRoom;
+        if (current != null) {
+            current.enqueueInput(playerId, msg);
+        }
     }
 
     /**
@@ -450,7 +491,30 @@ public final class Room {
         state = RoomState.WAITING;
         readyMembers.clear();
         returned.clear();
+        gameGeneration++;
+        GameRoom old = gameRoom;
+        gameRoom = null;
+        if (old != null) {
+            old.cancel();
+        }
         broadcastRoomUpdateLocked();
+    }
+
+    /**
+     * 对局广播回调（由 {@link GameRoom} 在调度线程内调用）：仅对当前代次的房间状态把消息
+     * {@code send} 入队给房间内全体成员；已取消/重置的旧对局的迟到消息按代次丢弃。
+     */
+    private void broadcastGameMessage(long generation, Message msg) {
+        List<Session> targets;
+        synchronized (this) {
+            if (generation != gameGeneration) {
+                return;
+            }
+            targets = new ArrayList<>(members);
+        }
+        for (Session member : targets) {
+            member.getConnection().send(msg);
+        }
     }
 
     /** 构造 ROOM_JOINED / ROOM_UPDATE 报文。 */

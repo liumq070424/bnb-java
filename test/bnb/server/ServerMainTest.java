@@ -19,12 +19,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 /**
- * S-01 {@link ServerMain} 启动参数、端口错误、关闭广播与最小超时调度测试（纯 Java main 断言，自动运行）。
+ * S-01 {@link ServerMain} 启动参数、端口错误、关闭广播与共享 GameScheduler 超时检查测试（纯 Java main 断言，自动运行）。
  *
  * <p>运行方式：{@code java -cp "out;out-test" bnb.server.ServerMainTest}。
  * 覆盖：端口参数解析（默认端口 / 非法参数）、端口被占用返回 1 与可读错误、非法参数 run 返回 1、
  * 子进程实际退出码非 0、启动/停止向所有连接广播 KICKED|SERVER_SHUTDOWN、默认监听器 PING→PONG、
- * stop 幂等、单连接异常断开不影响其他连接、最小调度器按注入时钟触发登录/心跳超时。
+ * stop 幂等、单连接异常断开不影响其他连接、共享 GameScheduler 按注入时钟触发登录/心跳超时。
  */
 public final class ServerMainTest {
 
@@ -41,8 +41,8 @@ public final class ServerMainTest {
         testStartStopBroadcastsKickedToAllConnections();
         testDefaultListenerEchoesPing();
         testSingleClientAbortDoesNotAffectOthers();
-        testMinimalSchedulerLoginTimeoutWithInjectedClock();
-        testMinimalSchedulerHeartbeatTimeoutWithInjectedClock();
+        testGameSchedulerLoginTimeoutWithInjectedClock();
+        testGameSchedulerHeartbeatTimeoutWithInjectedClock();
         testCliProcessInvalidPortExitsNonZero();
 
         System.out.println("========================================");
@@ -161,7 +161,7 @@ public final class ServerMainTest {
         check("重复 stop 不抛异常且登记表仍为空", server.getRegistry().size() == 0, "size=" + server.getRegistry().size());
     }
 
-    /** 默认最小监听器：应答 PING（回显 PONG），且不会把连接标记为已登录。 */
+    /** 默认 MessageRouter 监听器：应答 PING（回显 PONG），且不会把连接标记为已登录。 */
     private static void testDefaultListenerEchoesPing() throws Exception {
         ServerMain server = new ServerMain(0);
         server.start();
@@ -202,8 +202,8 @@ public final class ServerMainTest {
         }
     }
 
-    /** 最小超时调度器（server-timeout-checker）使用注入时钟调用 checkTimeouts：未登录连接到期被关闭（不发 KICKED）。 */
-    private static void testMinimalSchedulerLoginTimeoutWithInjectedClock() throws Exception {
+    /** 共享 GameScheduler 使用注入时钟周期调用 checkTimeouts：未登录连接到期被关闭（不发 KICKED）。 */
+    private static void testGameSchedulerLoginTimeoutWithInjectedClock() throws Exception {
         MutableClock clock = new MutableClock(1_000_000L);
         RecordingListener listener = new RecordingListener();
         ServerMain server = new ServerMain(0, listener, clock);
@@ -220,8 +220,8 @@ public final class ServerMainTest {
         }
     }
 
-    /** 最小超时调度器：已标记登录的连接心跳超时收到 KICKED|HEARTBEAT_TIMEOUT 并被关闭。 */
-    private static void testMinimalSchedulerHeartbeatTimeoutWithInjectedClock() throws Exception {
+    /** 共享 GameScheduler：已标记登录的连接心跳超时收到 KICKED|HEARTBEAT_TIMEOUT 并被关闭。 */
+    private static void testGameSchedulerHeartbeatTimeoutWithInjectedClock() throws Exception {
         MutableClock clock = new MutableClock(2_000_000L);
         RecordingListener listener = new RecordingListener();
         ServerMain server = new ServerMain(0, listener, clock);

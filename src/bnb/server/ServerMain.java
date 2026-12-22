@@ -1,6 +1,7 @@
 package bnb.server;
 
 import bnb.common.GameConfig;
+import bnb.server.game.GameScheduler;
 import bnb.server.lobby.LobbyManager;
 import bnb.server.net.ClientConnection;
 import bnb.server.net.ConnectionListener;
@@ -16,26 +17,22 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import java.util.logging.Logger;
 
 /**
- * 服务端入口（S-01，接口约定 §7.1）：监听 TCP 端口、接受连接、启动最小超时检查调度、优雅关闭。
+ * 服务端入口（S-01 / S-06，接口约定 §7.1）：监听 TCP 端口、接受连接、创建共享 {@link GameScheduler}、优雅关闭。
  *
- * <p>本类只负责连接层（S-01）：
+ * <p>职责：
  * <ul>
  *   <li>参数：{@code args[0]} 可选端口，默认 {@link GameConfig#DEFAULT_PORT}；参数非法、端口被占用时向 stderr
  *       输出可读错误并以退出码 1 退出（{@link #main(String[])}）；</li>
  *   <li>接受连接后交由 {@link ConnectionRegistry#register(Socket, ConnectionListener)} 启动收发线程；</li>
- *   <li><b>最小超时调度</b>：单线程调度器 {@code server-timeout-checker}，每 1000ms 调用
- *       {@link ConnectionRegistry#checkTimeouts(long)}（登录超时 / 心跳超时）。它不是对局调度器：
- *       对局 tick（{@code TICK_MS}）与结算返回超时由 S-06 的 {@code GameScheduler} 实现并复用
- *       {@code ConnectionRegistry.checkTimeouts(now)}；</li>
- *   <li>关闭（关闭钩子或 {@link #stop()}）：停止接受新连接 → 停止超时调度 → 向全部连接发送
+ *   <li><b>统一调度</b>：每个服务端只创建一个单线程共享 {@link GameScheduler}（固定 20ms），由它驱动所有房间的
+ *       {@code GameRoom.tick()} 并按 tick 调用 {@link ConnectionRegistry#checkTimeouts(long)}（登录超时 / 心跳超时）；
+ *       S-01 的 {@code server-timeout-checker} 已移除，不再同时运行两套定时器；结算返回超时留给 S-12；</li>
+ *   <li>关闭（关闭钩子或 {@link #stop()}）：停止接受新连接 → 停止共享调度器 → 向全部连接发送
  *       {@code KICKED|SERVER_SHUTDOWN} 并等待写线程尽量发出 → 超时兜底强制关闭 → 结束。</li>
  * </ul>
  *
@@ -47,12 +44,6 @@ import java.util.logging.Logger;
 public final class ServerMain {
 
     private static final Logger LOGGER = Logger.getLogger(ServerMain.class.getName());
-
-    /**
-     * S-01 最小超时检查调度周期（毫秒）。仅驱动 {@link ConnectionRegistry#checkTimeouts(long)}，
-     * 不承担对局 tick；S-06 实现后由 {@code GameScheduler} 复用同一检查方法。
-     */
-    static final long TIMEOUT_CHECK_INTERVAL_MS = 1000L;
 
     /** 关闭时等待连接写线程发出剩余消息（含 KICKED|SERVER_SHUTDOWN）的最长时间（毫秒）。 */
     static final long SHUTDOWN_FLUSH_TIMEOUT_MS = 3000L;
@@ -81,7 +72,7 @@ public final class ServerMain {
 
     private volatile ConnectionRegistry registry;
 
-    private volatile ScheduledExecutorService timeoutScheduler;
+    private volatile GameScheduler gameScheduler;
 
     private volatile Thread acceptThread;
 
@@ -130,6 +121,11 @@ public final class ServerMain {
     /** 返回本服务端的会话管理器；使用自定义 {@link ConnectionListener} 构造时为 null。 */
     public LobbyManager getLobbyManager() {
         return lobbyManager;
+    }
+
+    /** 返回本服务端唯一的共享对局调度器（启动前为 null）。 */
+    public GameScheduler getGameScheduler() {
+        return gameScheduler;
     }
 
     // ==================== 启动入口 ====================
@@ -243,14 +239,13 @@ public final class ServerMain {
         }
         this.registry = newRegistry;
         this.serverSocket = ss;
-        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "server-timeout-checker");
-            t.setDaemon(true);
-            return t;
-        });
-        scheduler.scheduleAtFixedRate(this::runTimeoutCheckSafely,
-                TIMEOUT_CHECK_INTERVAL_MS, TIMEOUT_CHECK_INTERVAL_MS, TimeUnit.MILLISECONDS);
-        this.timeoutScheduler = scheduler;
+        GameScheduler scheduler = new GameScheduler(clock, newRegistry);
+        this.gameScheduler = scheduler;
+        if (lobbyManager != null) {
+            // 默认构造与注入 LobbyManager 的构造均在此接入同一个共享调度器
+            lobbyManager.setGameScheduler(scheduler);
+        }
+        scheduler.start();
         this.running = true;
         Thread accept = new Thread(this::acceptLoop, "server-accept");
         accept.setDaemon(true);
@@ -271,7 +266,7 @@ public final class ServerMain {
     }
 
     /**
-     * 优雅关闭（幂等，可由关闭钩子或测试调用）：停止接受新连接 → 停止超时调度 → 向全部连接发送
+     * 优雅关闭（幂等，可由关闭钩子或测试调用）：停止接受新连接 → 停止共享调度器 → 向全部连接发送
      * {@code KICKED|SERVER_SHUTDOWN} 并等待写线程尽量发出 → 超时兜底强制关闭 → 唤醒 {@link #awaitTermination()}。
      */
     public void stop() {
@@ -287,9 +282,9 @@ public final class ServerMain {
                 // 忽略
             }
         }
-        ScheduledExecutorService scheduler = timeoutScheduler;
+        GameScheduler scheduler = gameScheduler;
         if (scheduler != null) {
-            scheduler.shutdownNow();
+            scheduler.stop();
         }
         ConnectionRegistry reg = registry;
         if (reg != null) {
@@ -350,17 +345,6 @@ public final class ServerMain {
                     LOGGER.warning("接受连接失败：" + e.getMessage());
                 }
             }
-        }
-    }
-
-    private void runTimeoutCheckSafely() {
-        try {
-            ConnectionRegistry reg = registry;
-            if (reg != null) {
-                reg.checkTimeouts(clock.getAsLong());
-            }
-        } catch (Throwable t) {
-            LOGGER.warning("超时检查异常（已忽略，下次继续）：" + t);
         }
     }
 
