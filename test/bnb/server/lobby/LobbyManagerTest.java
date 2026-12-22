@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>运行方式：{@code java -cp "out;out-test" bnb.server.lobby.LobbyManagerTest}。
  * 覆盖：任务卡列出的全部非法昵称（含无法经协议字段传输的 {@code |} {@code ;} {@code =} {@code :} {@code ,}）→ 402、
  * 失败不占号、合法边界昵称、已登录再次登录 → 404 且原会话不变、logout 幂等、旧会话 logout 不误删同名新会话、
- * 断线经 AuthDispatcher 清理会话并释放昵称、并发同名直接调用只有一个成功。
+ * 断线经 MessageRouter 清理会话并释放昵称、并发同名直接调用只有一个成功。
  */
 public final class LobbyManagerTest {
 
@@ -220,7 +220,7 @@ public final class LobbyManagerTest {
         }
     }
 
-    /** 断线经 AuthDispatcher 回调清理会话：连接 session 置空、在线人数归零、昵称可立即被他人使用并得到新 id。 */
+    /** 断线经 MessageRouter 回调清理会话：连接 session 置空、在线人数归零、昵称可立即被他人使用并得到新 id。 */
     private static void testDisconnectCleansSessionAndReleasesName() throws Exception {
         LobbyManager lobby = new LobbyManager();
         ServerMain server = new ServerMain(0, lobby, System::currentTimeMillis);

@@ -179,7 +179,7 @@ public final class RoomTest {
             expectCode("PLAYING 中非房主 START_GAME → 415", 415, () -> room.requestStart(b));
             expectCode("PLAYING 中 setReady → 417", 417, () -> room.setReady(b, false));
             expectCode("PLAYING 中 BACK_TO_ROOM → 417", 417, () -> room.backToRoom(a));
-            env.assertNoMessage(a, "PLAYING 中非法操作不广播指令");
+            env.assertNoNonStateMessage(a, "PLAYING 中非法操作不广播非 STATE 指令");
 
             Session d = env.login("dave");
             expectCode("PLAYING 中第 4 人加入 → 413", 413, () -> env.lobby.joinRoom(d, 1));
@@ -430,14 +430,15 @@ public final class RoomTest {
             assertEquals("非法文本后仍可正常聊天（A）", "CHAT|1|alice|恢复合法", env.read(a, 3000));
             assertEquals("非法文本后仍可正常聊天（B）", "CHAT|1|alice|恢复合法", env.read(b, 3000));
 
-            // PLAYING 阶段仍可聊天
+            // PLAYING 阶段仍可聊天（期间 STATE 快照持续广播，按非 STATE 报文断言）
             room.setReady(b, true);
             env.drainAll();
             room.requestStart(a);
-            env.drainAll();
+            assertEquals("PLAYING 中 A 收到 GAME_START", "GAME_START|3000|180000", env.read(a, 3000));
+            assertEquals("PLAYING 中 B 收到 GAME_START", "GAME_START|3000|180000", env.read(b, 3000));
             room.broadcastChat(b, "游戏中");
-            assertEquals("PLAYING 中 A 收到聊天", "CHAT|2|bob|游戏中", env.read(a, 3000));
-            assertEquals("PLAYING 中 B 收到聊天", "CHAT|2|bob|游戏中", env.read(b, 3000));
+            assertEquals("PLAYING 中 A 收到聊天", "CHAT|2|bob|游戏中", env.readNonState(a, 3000));
+            assertEquals("PLAYING 中 B 收到聊天", "CHAT|2|bob|游戏中", env.readNonState(b, 3000));
         }
     }
 
@@ -472,7 +473,7 @@ public final class RoomTest {
         }
     }
 
-    /** 真实 TCP 断线经 AuthDispatcher → LobbyManager.logout 清理房间：剩余成员收到 ROOM_UPDATE，断线者不在房间。 */
+    /** 真实 TCP 断线经 MessageRouter → LobbyManager.logout 清理房间：剩余成员收到 ROOM_UPDATE，断线者不在房间。 */
     private static void testRealDisconnectCleansRoom() throws Exception {
         try (Env env = new Env()) {
             Session a = env.login("alice");
@@ -507,24 +508,25 @@ public final class RoomTest {
             room.setReady(b, true);
             env.drainAll();
             room.requestStart(a);
-            env.drainAll();
+            assertEquals("PLAYING 中 A 收到 GAME_START", "GAME_START|3000|180000", env.read(a, 3000));
+            assertEquals("PLAYING 中 B 收到 GAME_START", "GAME_START|3000|180000", env.read(b, 3000));
             assertEquals("已进入 PLAYING", RoomState.PLAYING, room.getState());
 
             expectCode("PLAYING 中房主 BACK_TO_ROOM → 417", 417, () -> room.backToRoom(a));
             expectCode("PLAYING 中成员 BACK_TO_ROOM → 417", 417, () -> room.backToRoom(b));
 
             env.lobby.leaveRoom(a);
-            assertEquals("A 主动离开收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.read(a, 3000));
+            assertEquals("A 主动离开收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(a, 3000));
             check("A.session.room 清空", a.getRoom() == null, "");
             check("B 成为房主", room.isHost(b) && room.getHostId() == b.getPlayerId(), "");
             assertEquals("B 收到成员变化 ROOM_UPDATE",
-                    "ROOM_UPDATE|1|playing|2|2:bob:0", env.read(b, 3000));
+                    "ROOM_UPDATE|1|playing|2|2:bob:0", env.readNonState(b, 3000));
             assertEquals("房间仍保留且成员 1 人", 1, room.getMemberCount());
             assertEquals("列表仍显示 PLAYING", "1,playing,1,4,PLAYING,2",
                     env.lobby.listRooms().get(0).encode());
 
             env.lobby.leaveRoom(b);
-            assertEquals("最后一人 B 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.read(b, 3000));
+            assertEquals("最后一人 B 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(b, 3000));
             check("房间销毁并移出列表", room.isDestroyed() && env.lobby.listRooms().isEmpty(), "");
         }
     }
@@ -681,6 +683,33 @@ public final class RoomTest {
                 return null;
             }
             return client.readLine(timeoutMs);
+        }
+
+        /** 读取下一条非 STATE 报文（对局开始后 STATE 每 40ms 持续广播，按需跳过）。 */
+        String readNonState(Session s, long timeoutMs) {
+            ClientSocket client = clientOf.get(s);
+            if (client == null) {
+                return null;
+            }
+            long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+            while (true) {
+                long remainingMs = (deadline - System.nanoTime()) / 1_000_000L;
+                if (remainingMs <= 0) {
+                    return null;
+                }
+                String line = client.readLine(remainingMs);
+                if (line == null) {
+                    return null;
+                }
+                if (!line.startsWith("STATE|")) {
+                    return line;
+                }
+            }
+        }
+
+        void assertNoNonStateMessage(Session s, String label) {
+            String extra = readNonState(s, 200);
+            check(label, extra == null, "收到非 STATE 报文: " + extra);
         }
 
         void assertNoMessage(Session s, String label) {

@@ -20,8 +20,10 @@ echo "========================================"
 echo "运行测试类"
 echo "========================================"
 for T in bnb.common.GameConfigTest bnb.common.MessageTest bnb.common.MapCodecTest \
-         bnb.server.net.ClientConnectionTest bnb.server.net.ConnectionRegistryTest bnb.server.ServerMainTest \
+         bnb.server.net.ClientConnectionTest bnb.server.net.ConnectionRegistryTest bnb.server.net.MessageRouterTest \
+         bnb.server.ServerMainTest \
          bnb.server.lobby.LobbyManagerTest bnb.server.lobby.LoginFlowTest bnb.server.lobby.RoomTest \
+         bnb.server.game.GameRoomTest bnb.server.game.GameSchedulerTest bnb.server.game.GameIntegrationTest \
          bnb.server.game.GameMapTest; do
   run java -Dfile.encoding=UTF-8 -cp "out${SEP}out-test" "$T"
 done

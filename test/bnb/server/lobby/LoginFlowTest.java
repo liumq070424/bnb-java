@@ -6,6 +6,7 @@ import bnb.server.ServerTestSupport;
 import bnb.server.ServerTestSupport.ClientSocket;
 import bnb.server.ServerTestSupport.MutableClock;
 import bnb.server.net.ClientConnection;
+import bnb.server.net.MessageRouter;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -14,12 +15,13 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * S-02 登录链路端到端测试（真实 TCP，经默认 {@link ServerMain} → {@link AuthDispatcher} → {@link LobbyManager}；
+ * S-02 登录链路端到端测试（真实 TCP，经默认 {@link ServerMain} → {@link MessageRouter} → {@link LobbyManager}；
  * 纯 Java main 断言，不依赖真实 10/15 秒等待）。
  *
  * <p>运行方式：{@code java -cp "out;out-test" bnb.server.lobby.LoginFlowTest}。
  * 覆盖：登录成功与 LOGIN_OK|id、playerId 自增与 trim、非法昵称 402（连接保持可用）、重名 403（区分大小写、trim 后比较）、
- * 已登录再次 LOGIN 404（原会话不变）、失败不耗号、LOGIN/PING 缺字段 400、未登录其他消息 401、已登录其他消息暂不处理、
+ * 已登录再次 LOGIN 404（原会话不变）、失败不耗号、LOGIN/PING 缺字段 400、未登录其他消息 401、
+ * 已登录 LIST_ROOMS 正常返回 ROOM_LIST、非 PLAYING 的 MOVE 被忽略、
  * 断线后同名重登新 id、并发同名仅一个成功、登录后不受登录超时影响、每 5 秒 PING 存活 35 秒、
  * 心跳超时 KICKED|HEARTBEAT_TIMEOUT 并释放昵称。
  */
@@ -184,7 +186,7 @@ public final class LoginFlowTest {
         }
     }
 
-    /** 未登录时非 LOGIN/PING 的已解码消息 → ERROR|401|<原类型>|请先登录；登录后相同消息不返回 401（暂只记日志）。 */
+    /** 未登录时非 LOGIN/PING 的已解码消息 → ERROR|401|<原类型>|请先登录；登录后 LIST_ROOMS 正常回包、非 PLAYING 的 MOVE 被忽略。 */
     private static void testUnloggedOtherMessagesReturn401() throws Exception {
         ServerMain server = new ServerMain(0);
         server.start();
@@ -199,10 +201,10 @@ public final class LoginFlowTest {
             assertEquals("401 后连接仍可用：登录成功", "LOGIN_OK|1", request(client, "LOGIN|neo"));
             assertEquals("在线人数 1", 1, server.getLobbyManager().onlineCount());
 
-            // 已登录后其他消息交给 S-04/S-05：暂不回 401、不回包
-            client.send("LIST_ROOMS\n");
+            // S-05 起已登录消息按完整路由处理：LIST_ROOMS 回空列表；不在房间/非 PLAYING 的 MOVE 静默忽略
+            assertEquals("已登录 LIST_ROOMS 返回空列表 ROOM_LIST|", "ROOM_LIST|", request(client, "LIST_ROOMS"));
             client.send("MOVE|U|1\n");
-            check("已登录后 LIST_ROOMS/MOVE 不返回 401（暂无回包）", client.readLine(300) == null, "不应有回包");
+            check("已登录但不在房间的 MOVE 被忽略（无回包）", client.readLine(300) == null, "不应有回包");
             assertEquals("连接仍存活：PING 正常", "PONG|2", request(client, "PING|2"));
         } finally {
             server.stop();

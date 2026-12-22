@@ -1,0 +1,407 @@
+package bnb.server.game;
+
+import bnb.common.Direction;
+import bnb.common.GameConfig;
+import bnb.common.Message;
+import bnb.common.MessageType;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+/**
+ * 单局对局实例（S-06 主循环骨架与 {@code STATE} 快照；玩法由 S-07 ~ S-11 补充）。
+ *
+ * <p>构造约定（接口约定 §7.6）：
+ * <ul>
+ *   <li>{@code members} 按加入顺序（槽位顺序）依次分配到四个出生点
+ *       {@code (1,1)}、{@code (13,1)}、{@code (1,11)}、{@code (13,11)}；</li>
+ *   <li>地图使用 {@link GameMap#createDefault(long)} 以 {@code seed} 生成；</li>
+ *   <li>玩家初始威力 1、水泡上限 1、速度 1、存活、击杀 0、朝向 D；</li>
+ *   <li>阶段 {@link Phase#COUNTDOWN}，{@code phaseRemain = GameConfig.COUNTDOWN_MS = 3000}。</li>
+ * </ul>
+ *
+ * <p>单线程约束：除 {@link #enqueueInput(int, Message)}、{@link #onPlayerLeft(int)}、
+ * {@link #cancel()} 与只读构造外，所有状态只在调度线程的 {@link #tick()} 中读写。
+ *
+ * <p>{@link #tick()} 固定顺序：
+ * <ol>
+ *   <li>① 消费输入队列（{@code MOVE}/{@code BOMB}）；倒计时阶段与结束阶段丢弃不缓存；</li>
+ *   <li>② 更新玩家移动（S-07 占位）；</li>
+ *   <li>③ 水泡倒计时（S-08 占位）；</li>
+ *   <li>④ 爆炸与连锁结算（S-09 占位）；</li>
+ *   <li>⑤ 道具拾取（S-10 占位）；</li>
+ *   <li>⑥ 死亡与胜负判定（S-11 占位）；</li>
+ *   <li>⑦ 每 {@link GameConfig#SNAPSHOT_INTERVAL_TICKS} 个 tick 组装并广播一次 {@code STATE}。</li>
+ * </ol>
+ *
+ * <p>阶段计时：每个 tick 递减 {@code phaseRemain} {@link GameConfig#TICK_MS} 毫秒。
+ * {@code COUNTDOWN} 减到 0 的同一个 tick 切到 {@link Phase#PLAYING} 并将 {@code phaseRemain} 置为
+ * {@link GameConfig#ROUND_TIME_LIMIT_MS}（180000）；{@code PLAYING} 减到 0 时停表、标记结束并停止调度，
+ * 本轮不发 {@code GAME_OVER}（超时判定与 {@code GAME_OVER} 留给 S-11/S-12）。
+ *
+ * <p>快照格式严格按接口约定 §5.3：字段顺序为 {@code tick, phase, remain, map, pl, bm, bl, it}，
+ * 列表为空时保留空字段；{@code pl} 按玩家 id 升序；本阶段 {@code bm}、{@code bl}、{@code it} 均为空。
+ */
+public class GameRoom {
+
+    /** 四个出生点：按槽位 0..3 对应左上、右上、左下、右下。 */
+    private static final int[][] SPAWN_POINTS = {
+            {1, 1}, {13, 1}, {1, 11}, {13, 11}
+    };
+
+    /** 对局阶段（协议 {@code STATE.phase} 编码：0 倒计时 / 1 对战 / 2 结束）。 */
+    public enum Phase {
+        /** 倒计时阶段。 */
+        COUNTDOWN(0),
+        /** 对战阶段。 */
+        PLAYING(1),
+        /** 结束阶段。 */
+        OVER(2);
+
+        private final int code;
+
+        Phase(int code) {
+            this.code = code;
+        }
+
+        /** 返回协议 phase 编码（0 / 1 / 2）。 */
+        public int getCode() {
+            return code;
+        }
+    }
+
+    /** 本局地图随机种子。 */
+    private final long seed;
+
+    /** 本局地图。 */
+    private final GameMap map;
+
+    /** 玩家列表（槽位顺序，不可变列表）。 */
+    private final List<PlayerEntity> players;
+
+    /** 广播回调（Room 入队）。 */
+    private final RoundListener listener;
+
+    /** 线程安全输入队列：任意线程只能入队，调度线程在 tick 开头消费/丢弃。 */
+    private final ConcurrentLinkedQueue<InputEvent> inputQueue = new ConcurrentLinkedQueue<>();
+
+    /** 所属调度器（由 GameScheduler.register 注入；用于取消/结束时注销）。 */
+    private volatile GameScheduler scheduler;
+
+    /** 当前阶段（只由调度线程修改）。 */
+    private Phase phase = Phase.COUNTDOWN;
+
+    /** 当前阶段剩余毫秒（按 tick 累计，不读墙钟）。 */
+    private int phaseRemainMs = GameConfig.COUNTDOWN_MS;
+
+    /** 已执行 tick 总数（从 1 起；用于每 2 tick 快照节奏）。 */
+    private int tickCounter = 0;
+
+    /** 已广播 STATE 的序号（从 1 起严格递增，对应 STATE 的 tick 字段）。 */
+    private int snapshotTick = 0;
+
+    /** 已消费处理的输入事件数（测试可观测；倒计时丢弃不计入）。 */
+    private int processedInputCount = 0;
+
+    /** 取消标志（任意线程可置位；取消后不再 tick/不再广播）。 */
+    private volatile boolean cancelled = false;
+
+    /** 是否因 PLAYING 倒计时归零而结束（只由调度线程置位）。 */
+    private boolean roundOver = false;
+
+    /**
+     * 创建对局实例。
+     *
+     * @param members  成员列表（按加入顺序即槽位顺序，1 ~ MAX_PLAYERS_PER_ROOM 人）
+     * @param seed     地图随机种子
+     * @param listener 广播回调（不能为 null）
+     */
+    public GameRoom(List<Member> members, long seed, RoundListener listener) {
+        Objects.requireNonNull(members, "members");
+        this.listener = Objects.requireNonNull(listener, "listener");
+        if (members.isEmpty() || members.size() > GameConfig.MAX_PLAYERS_PER_ROOM) {
+            throw new IllegalArgumentException("对局成员数必须在 1 ~ " + GameConfig.MAX_PLAYERS_PER_ROOM
+                    + " 之间，实际为 " + members.size());
+        }
+        this.seed = seed;
+        this.map = GameMap.createDefault(seed);
+        List<PlayerEntity> list = new ArrayList<>(members.size());
+        for (int slot = 0; slot < members.size(); slot++) {
+            Member m = Objects.requireNonNull(members.get(slot), "members[" + slot + "]");
+            int[] spawn = SPAWN_POINTS[slot];
+            list.add(new PlayerEntity(m.playerId(), m.name(), slot, spawn[0], spawn[1]));
+        }
+        this.players = List.copyOf(list);
+    }
+
+    // ==================== 只读查询 / 调度器内部接入 ====================
+
+    /** 返回本局地图种子。 */
+    public long getSeed() {
+        return seed;
+    }
+
+    /** 返回本局地图。 */
+    public GameMap getMap() {
+        return map;
+    }
+
+    /** 返回玩家列表（槽位顺序，不可变）。 */
+    public List<PlayerEntity> getPlayers() {
+        return players;
+    }
+
+    /** 返回当前阶段。 */
+    public Phase getPhase() {
+        return phase;
+    }
+
+    /** 返回当前阶段剩余毫秒。 */
+    public int getPhaseRemainMs() {
+        return phaseRemainMs;
+    }
+
+    /** 返回已执行 tick 总数（测试观测）。 */
+    public int getTickCounter() {
+        return tickCounter;
+    }
+
+    /** 返回下一次/最近一次快照序号（已广播的 STATE tick 值）。 */
+    public int getSnapshotTick() {
+        return snapshotTick;
+    }
+
+    /** 已消费处理（非倒计时丢弃）的输入事件数（测试观测）。 */
+    public int getProcessedInputCount() {
+        return processedInputCount;
+    }
+
+    /** 当前输入队列中待处理事件数（测试观测）。 */
+    public int getPendingInputCount() {
+        return inputQueue.size();
+    }
+
+    /** 对局是否已结束（超时结束或已取消）。 */
+    public boolean isFinished() {
+        return cancelled || roundOver;
+    }
+
+    /** 是否已被取消。 */
+    public boolean isCancelled() {
+        return cancelled;
+    }
+
+    /** 是否因 PLAYING 剩余时间归零而结束。 */
+    public boolean isRoundOver() {
+        return roundOver;
+    }
+
+    /** 由调度器注册时注入自身引用。 */
+    void attachScheduler(GameScheduler scheduler) {
+        this.scheduler = scheduler;
+    }
+
+    // ==================== 输入入口（任意线程，仅入队） ====================
+
+    /**
+     * 投递客户端输入消息（{@code MOVE|dir|down} / {@code BOMB}），线程安全、非阻塞。
+     *
+     * <p>消息格式非法或对局已结束/已取消时直接忽略；倒计时阶段的事件在 tick 开头统一丢弃、不缓存。
+     *
+     * @param playerId 操作者玩家编号（取自会话）
+     * @param msg      输入消息
+     */
+    public void enqueueInput(int playerId, Message msg) {
+        if (msg == null || cancelled || roundOver) {
+            return;
+        }
+        MessageType type = msg.getType();
+        if (type == MessageType.MOVE) {
+            if (msg.getFieldCount() < 2) {
+                return;
+            }
+            String dirRaw = msg.getField(0);
+            Direction dir = dirRaw.length() == 1 ? Direction.fromCode(dirRaw.charAt(0)) : null;
+            String downRaw = msg.getField(1);
+            if (dir == null || (!"0".equals(downRaw) && !"1".equals(downRaw))) {
+                return;
+            }
+            inputQueue.offer(new InputEvent.Move(playerId, dir, "1".equals(downRaw)));
+        } else if (type == MessageType.BOMB) {
+            inputQueue.offer(new InputEvent.Bomb(playerId));
+        }
+    }
+
+    /**
+     * 线程安全投递"玩家离开"事件，下一 tick 开头处理（S-12 接入；当前仅入队并在 tick 消费/丢弃）。
+     *
+     * @param playerId 离开的玩家编号
+     */
+    public void onPlayerLeft(int playerId) {
+        if (cancelled || roundOver) {
+            return;
+        }
+        inputQueue.offer(new InputEvent.PlayerLeft(playerId));
+    }
+
+    /**
+     * 取消对局（幂等，任意线程可调用）：清空输入队列、从调度器注销，并确保此后再无 tick 与快照广播。
+     */
+    public void cancel() {
+        if (cancelled) {
+            return;
+        }
+        cancelled = true;
+        inputQueue.clear();
+        GameScheduler s = scheduler;
+        if (s != null) {
+            s.unregister(this);
+        }
+    }
+
+    // ==================== 主循环 ====================
+
+    /**
+     * 推进一个 tick（仅由 {@link GameScheduler} 调度线程调用；测试可手动连续调用）。
+     *
+     * <p>阶段计时先按 {@link GameConfig#TICK_MS} 递减（确保首快照在 COUNTDOWN 第 2 tick 的 remain=2960）；
+     * 随后按固定顺序执行 ①~⑥（本轮除输入消费外均为占位空实现），最后在每
+     * {@link GameConfig#SNAPSHOT_INTERVAL_TICKS} 个 tick 广播一次 {@code STATE}。
+     */
+    public void tick() {
+        if (cancelled || roundOver) {
+            return;
+        }
+        tickCounter++;
+        Phase phaseAtStart = phase;
+
+        // 阶段计时推进（全部由 tick 累计毫秒推导）
+        if (phase == Phase.COUNTDOWN) {
+            phaseRemainMs -= GameConfig.TICK_MS;
+            if (phaseRemainMs <= 0) {
+                phase = Phase.PLAYING;
+                phaseRemainMs = GameConfig.ROUND_TIME_LIMIT_MS;
+            }
+        } else if (phase == Phase.PLAYING) {
+            phaseRemainMs -= GameConfig.TICK_MS;
+            if (phaseRemainMs <= 0) {
+                phaseRemainMs = 0;
+                phase = Phase.OVER;
+                roundOver = true;
+                inputQueue.clear();
+                GameScheduler s = scheduler;
+                if (s != null) {
+                    s.unregister(this);
+                }
+                // 停表并结束：不再发送 STATE / GAME_OVER（超时判定与结算留给 S-11/S-12）
+                return;
+            }
+        } else {
+            return;
+        }
+
+        // ① 消费输入队列；倒计时阶段（含本 tick 切入 PLAYING 的情况）一律丢弃、不缓存
+        if (phaseAtStart == Phase.PLAYING) {
+            consumeInputs();
+            // ② 更新玩家移动（S-07）
+            updateMovement();
+            // ③ 水泡倒计时（S-08）
+            updateBombs();
+            // ④ 爆炸与连锁结算（S-09）
+            updateExplosions();
+            // ⑤ 道具拾取（S-10）
+            updateItems();
+            // ⑥ 死亡与胜负判定（S-11）
+            evaluateRound();
+        } else {
+            discardInputs();
+        }
+
+        if (cancelled) {
+            return;
+        }
+        // ⑦ 每 SNAPSHOT_INTERVAL_TICKS 个 tick 广播一次 STATE
+        if (tickCounter % GameConfig.SNAPSHOT_INTERVAL_TICKS == 0) {
+            broadcastState();
+        }
+    }
+
+    /** ① 消费输入队列（PLAYING 阶段；本轮仅计数，S-07/S-08 接入处理）。 */
+    private void consumeInputs() {
+        InputEvent event;
+        while ((event = inputQueue.poll()) != null) {
+            handleInput(event);
+        }
+    }
+
+    /** 占位：单个输入事件处理（S-07 移动方向栈 / S-08 放泡 / S-12 离开）。 */
+    private void handleInput(InputEvent event) {
+        processedInputCount++;
+    }
+
+    /** 倒计时阶段丢弃全部排队输入，不缓存到 PLAYING。 */
+    private void discardInputs() {
+        inputQueue.clear();
+    }
+
+    /** ② 移动更新占位（S-07）。 */
+    private void updateMovement() {
+        // S-07
+    }
+
+    /** ③ 水泡倒计时占位（S-08）。 */
+    private void updateBombs() {
+        // S-08
+    }
+
+    /** ④ 爆炸与连锁结算占位（S-09）。 */
+    private void updateExplosions() {
+        // S-09
+    }
+
+    /** ⑤ 道具拾取占位（S-10）。 */
+    private void updateItems() {
+        // S-10
+    }
+
+    /** ⑥ 死亡与胜负判定占位（S-11）。 */
+    private void evaluateRound() {
+        // S-11
+    }
+
+    /** ⑦ 组装并广播 STATE 快照（字段顺序：tick, phase, remain, map, pl, bm, bl, it）。 */
+    private void broadcastState() {
+        if (cancelled || roundOver) {
+            return;
+        }
+        snapshotTick++;
+        Message state = new Message(MessageType.STATE,
+                String.valueOf(snapshotTick),
+                String.valueOf(phase.getCode()),
+                String.valueOf(phaseRemainMs),
+                map.encode(),
+                encodePlayers(),
+                "", // bm（水泡列表，本轮为空；S-08 接入）
+                "", // bl（水柱格列表，本轮为空；S-09 接入）
+                ""  // it（道具列表，本轮为空；S-10 接入）
+        );
+        listener.broadcast(state);
+    }
+
+    /** 编码快照 pl 列表：按玩家 id 升序，项间以 ';' 分隔。 */
+    private String encodePlayers() {
+        List<PlayerEntity> sorted = new ArrayList<>(players);
+        sorted.sort(Comparator.comparingInt(PlayerEntity::getId));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sorted.size(); i++) {
+            if (i > 0) {
+                sb.append(';');
+            }
+            sb.append(sorted.get(i).encodeSnapshot());
+        }
+        return sb.toString();
+    }
+}
