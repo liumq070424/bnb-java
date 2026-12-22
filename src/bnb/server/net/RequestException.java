@@ -25,6 +25,33 @@ public class RequestException extends RuntimeException {
     /** 404 ALREADY_LOGGED_IN：已登录状态下再次发送 LOGIN。 */
     public static final int ALREADY_LOGGED_IN = 404;
 
+    /** 405 MESSAGE_TOO_LONG：聊天文本为空、超长或包含非法字符。 */
+    public static final int MESSAGE_TOO_LONG = 405;
+
+    /** 410 ALREADY_IN_ROOM：已在房间中时发送 CREATE_ROOM / JOIN。 */
+    public static final int ALREADY_IN_ROOM = 410;
+
+    /** 411 ROOM_NOT_FOUND：房间不存在或已解散。 */
+    public static final int ROOM_NOT_FOUND = 411;
+
+    /** 412 ROOM_FULL：房间人数已达上限。 */
+    public static final int ROOM_FULL = 412;
+
+    /** 413 ROOM_PLAYING：房间处于 PLAYING 或 RESULT，不可加入。 */
+    public static final int ROOM_PLAYING = 413;
+
+    /** 414 NOT_IN_ROOM：不在任何房间中时发送房间内消息。 */
+    public static final int NOT_IN_ROOM = 414;
+
+    /** 415 NOT_HOST：非房主尝试开始游戏。 */
+    public static final int NOT_HOST = 415;
+
+    /** 416 CANNOT_START：开局条件不满足（人数不足或存在未准备的非房主）。 */
+    public static final int CANNOT_START = 416;
+
+    /** 417 INVALID_STATE：当前房间状态不允许该操作。 */
+    public static final int INVALID_STATE = 417;
+
     /** 500 INTERNAL：服务端未预期异常。 */
     public static final int INTERNAL = 500;
 

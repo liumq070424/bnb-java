@@ -11,8 +11,8 @@ import java.util.Objects;
  * {@link LobbyManager#login(ClientConnection, String)} 在登录成功后创建并绑定到
  * {@link ClientConnection#setSession(Session)}（登录态唯一真源）。
  *
- * <p>说明：接口约定 §7.4 中规划的 {@code Room room} 引用与房间相关逻辑留给 S-04，本任务不创建 Room 占位类，
- * 因此当前会话只包含玩家身份与连接信息。
+ * <p>S-04 起会话持有当前所在房间引用 {@code Room room}：由 {@link LobbyManager} / {@link Room}
+ * 在加入、离开、断线清理时维护（同一时刻至多属于一个房间，未加入任何房间时为 {@code null}）。
  */
 public final class Session {
 
@@ -24,6 +24,9 @@ public final class Session {
 
     /** 所属连接。 */
     private final ClientConnection connection;
+
+    /** 当前所在房间；未加入任何房间时为 null（由 LobbyManager / Room 在锁内维护）。 */
+    private volatile Room room;
 
     /**
      * 创建会话（由 {@link LobbyManager#login} 调用）。
@@ -51,6 +54,16 @@ public final class Session {
     /** 返回所属连接。 */
     public ClientConnection getConnection() {
         return connection;
+    }
+
+    /** 返回当前所在房间；未加入任何房间时返回 {@code null}。 */
+    public Room getRoom() {
+        return room;
+    }
+
+    /** 设置当前所在房间（由 LobbyManager / Room 在持有相应锁时调用；传入 {@code null} 表示离开房间）。 */
+    void setRoom(Room room) {
+        this.room = room;
     }
 
     @Override
