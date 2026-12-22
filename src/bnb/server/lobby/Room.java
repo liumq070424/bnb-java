@@ -366,15 +366,39 @@ public final class Room {
      */
     public void broadcastChat(Session s, String text) {
         synchronized (this) {
+            validateChatText(text);
             checkMemberLocked(s);
-            if (!isValidChatText(text)) {
-                throw new RequestException(RequestException.MESSAGE_TOO_LONG,
-                        "消息内容不合法或超过 " + GameConfig.MAX_CHAT_LENGTH + " 字");
-            }
             Message msg = new Message(MessageType.CHAT,
                     String.valueOf(s.getPlayerId()), s.getName(), text);
             broadcastLocked(msg);
         }
+    }
+
+    /**
+     * 校验聊天文本：非空白、不超过 {@code GameConfig.MAX_CHAT_LENGTH}（100）个字符、
+     * 不包含字段分隔符 {@code '|'} 或控制字符。
+     *
+     * @param text 待校验的聊天文本
+     * @throws RequestException 405 文本为空、超长或含非法字符
+     */
+    public static void validateChatText(String text) {
+        if (!isValidChatText(text)) {
+            throw new RequestException(RequestException.MESSAGE_TOO_LONG,
+                    "消息内容不合法或超过 " + GameConfig.MAX_CHAT_LENGTH + " 字");
+        }
+    }
+
+    /**
+     * 输入事件入口（S-05 路由层转交，S-06 接入对局处理）。
+     *
+     * <p>当前为空实现：仅由 {@code MessageRouter} 在房间处于 {@link RoomState#PLAYING} 时调用，
+     * 将 {@code MOVE} / {@code BOMB} 交给未来 S-06 的 {@code GameRoom} 输入队列；不阻塞、无返回。
+     *
+     * @param playerId 操作者玩家编号（取自会话，不信任报文）
+     * @param msg      客户端输入消息（{@code MOVE} / {@code BOMB}）
+     */
+    public void deliverInput(int playerId, Message msg) {
+        // S-06: 转交 gameRoom.enqueueInput(playerId, msg)
     }
 
     /**

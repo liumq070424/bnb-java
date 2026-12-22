@@ -1,11 +1,11 @@
 package bnb.server;
 
 import bnb.common.GameConfig;
-import bnb.server.lobby.AuthDispatcher;
 import bnb.server.lobby.LobbyManager;
 import bnb.server.net.ClientConnection;
 import bnb.server.net.ConnectionListener;
 import bnb.server.net.ConnectionRegistry;
+import bnb.server.net.MessageRouter;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -39,9 +39,10 @@ import java.util.logging.Logger;
  *       {@code KICKED|SERVER_SHUTDOWN} 并等待写线程尽量发出 → 超时兜底强制关闭 → 结束。</li>
  * </ul>
  *
- * <p><b>消息处理</b>：S-02 起默认监听器为 {@link AuthDispatcher}（最小认证分发：{@code PING}→{@code PONG}、
- * {@code LOGIN}→{@link LobbyManager}、未登录时其他已解码消息回 401；房间/大厅/对局分发与畸形计数留给 S-05
- * {@code MessageRouter}）。默认构造的服务端持有自己的 {@link LobbyManager}（{@link #getLobbyManager()}）。
+ * <p><b>消息处理</b>：S-05 起默认监听器为 {@link MessageRouter}（完整路由：鉴权、字段校验、登录/大厅/房间
+ * 分发、业务异常转 {@code ERROR}、畸形计数与踢出、未预期异常 500 兜底；{@code MOVE}/{@code BOMB} 仅在
+ * PLAYING 阶段转交 {@code Room.deliverInput}）。默认构造的服务端持有自己的 {@link LobbyManager}
+ * （{@link #getLobbyManager()}）。
  */
 public final class ServerMain {
 
@@ -59,7 +60,7 @@ public final class ServerMain {
     /** 期望监听端口（构造时传入；0 表示由系统分配临时端口，仅测试/内部使用）。 */
     private final int requestedPort;
 
-    /** 上层连接监听器（默认是 S-02 的 {@link AuthDispatcher}；测试可注入）。 */
+    /** 上层连接监听器（默认是 S-05 的 {@link MessageRouter}；测试可注入）。 */
     private final ConnectionListener listener;
 
     /** 毫秒时钟（可注入，默认系统时钟）。 */
@@ -85,7 +86,7 @@ public final class ServerMain {
     private volatile Thread acceptThread;
 
     /**
-     * 使用指定端口、默认认证分发器（{@link AuthDispatcher} + 自有 {@link LobbyManager}）与系统时钟创建服务端
+     * 使用指定端口、默认消息路由器（{@link MessageRouter} + 自有 {@link LobbyManager}）与系统时钟创建服务端
      * （不启动，需调用 {@link #start()}）。
      *
      * @param port 监听端口（0–65535；0 表示系统分配临时端口）
@@ -95,18 +96,18 @@ public final class ServerMain {
     }
 
     /**
-     * 使用指定端口、注入的 {@link LobbyManager}（配 {@link AuthDispatcher}）与可注入时钟创建服务端。
+     * 使用指定端口、注入的 {@link LobbyManager}（配 {@link MessageRouter}）与可注入时钟创建服务端。
      *
      * @param port         监听端口（0–65535；0 表示系统分配临时端口）
      * @param lobbyManager 会话管理器
      * @param clock        毫秒时钟
      */
     public ServerMain(int port, LobbyManager lobbyManager, LongSupplier clock) {
-        this(port, new AuthDispatcher(Objects.requireNonNull(lobbyManager, "lobbyManager")), clock, lobbyManager);
+        this(port, new MessageRouter(Objects.requireNonNull(lobbyManager, "lobbyManager")), clock, lobbyManager);
     }
 
     /**
-     * 使用指定端口、自定义监听器与可注入时钟创建服务端（供测试注入与后续 S-05 接线）。
+     * 使用指定端口、自定义监听器与可注入时钟创建服务端（供测试注入与自定义接线）。
      *
      * @param port     监听端口（0–65535；0 表示系统分配临时端口）
      * @param listener 连接监听器

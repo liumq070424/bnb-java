@@ -472,7 +472,7 @@ public final class RoomTest {
         }
     }
 
-    /** 真实 TCP 断线经 AuthDispatcher → LobbyManager.logout 清理房间：剩余成员收到 ROOM_UPDATE，断线者不在房间。 */
+    /** 真实 TCP 断线经 MessageRouter → LobbyManager.logout 清理房间：剩余成员收到 ROOM_UPDATE，断线者不在房间。 */
     private static void testRealDisconnectCleansRoom() throws Exception {
         try (Env env = new Env()) {
             Session a = env.login("alice");
