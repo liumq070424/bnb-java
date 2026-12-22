@@ -26,7 +26,7 @@ import java.util.logging.Logger;
  *       <ul>
  *         <li>未登录连接：自建立时刻起超过 {@link GameConfig#LOGIN_TIMEOUT_MS} → <b>直接关闭，不发送 KICKED</b>；
  *             未登录期间收到任何消息只刷新 {@code lastActivityAt}，不会延长登录时限；</li>
- *         <li>已登录连接（{@link ClientConnection#markLoggedIn()} 之后）：自最近一次非空报文起超过
+ *         <li>已登录连接（{@link ClientConnection#isLoggedIn()}，即已绑定 {@code Session}）：自最近一次非空报文起超过
  *             {@link GameConfig#HEARTBEAT_TIMEOUT_MS} → 发送 {@code KICKED|HEARTBEAT_TIMEOUT} 后关闭。</li>
  *       </ul></li>
  *   <li>{@link #closeAll(String)} / {@link #awaitAllClosed(long)} / {@link #forceCloseAll()}：关闭钩子与测试使用。</li>
