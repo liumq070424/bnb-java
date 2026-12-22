@@ -59,7 +59,7 @@ public final class ServerMain {
     /** 期望监听端口（构造时传入；0 表示由系统分配临时端口，仅测试/内部使用）。 */
     private final int requestedPort;
 
-    /** 上层连接监听器（默认是最小占位监听器；测试可注入）。 */
+    /** 上层连接监听器（默认是 S-02 的 {@link AuthDispatcher}；测试可注入）。 */
     private final ConnectionListener listener;
 
     /** 毫秒时钟（可注入，默认系统时钟）。 */

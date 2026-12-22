@@ -340,7 +340,6 @@ public final class LoginFlowTest {
                 assertEquals("第 " + (step * 5) + " 秒超时检查：不关闭", 0, server.getRegistry().checkTimeouts(now));
                 assertEquals("第 " + (step * 5) + " 秒仍在线", 1, server.getLobbyManager().onlineCount());
             }
-            assertTrue("模拟存活 35 秒超过 30 秒", 35_000L > 30_000L);
 
             long lastActivity = t0 + 7 * GameConfig.HEARTBEAT_INTERVAL_MS;
             assertEquals("最后活动 + 14999ms 不超时", 0,
@@ -391,10 +390,6 @@ public final class LoginFlowTest {
     private static void assertEquals(String name, Object expected, Object actual) {
         check(name, expected == null ? actual == null : expected.equals(actual),
                 "期望=" + expected + "，实际=" + actual);
-    }
-
-    private static void assertTrue(String name, boolean condition) {
-        check(name, condition, "条件应为 true");
     }
 
     private static void check(String name, boolean ok, String detail) {
