@@ -29,7 +29,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * <p>{@link #tick()} 固定顺序：
  * <ol>
  *   <li>① 消费输入队列（{@code MOVE}/{@code BOMB}）；倒计时阶段与结束阶段丢弃不缓存；</li>
- *   <li>② 更新玩家移动（S-07 占位）；</li>
+ *   <li>② 更新玩家移动（S-07：方向栈驱动逐格移动、碰撞判定、落位事件）；</li>
  *   <li>③ 水泡倒计时（S-08 占位）；</li>
  *   <li>④ 爆炸与连锁结算（S-09 占位）；</li>
  *   <li>⑤ 道具拾取（S-10 占位）；</li>
@@ -88,6 +88,12 @@ public class GameRoom {
     /** 线程安全输入队列：任意线程只能入队，调度线程在 tick 开头消费/丢弃。 */
     private final ConcurrentLinkedQueue<InputEvent> inputQueue = new ConcurrentLinkedQueue<>();
 
+    /** 水泡占用查询（S-07 碰撞判定；默认无泡，S-08 注入真实 BombManager）。 */
+    private BombOccupancy bombOccupancy;
+
+    /** 落位事件回调（S-10 拾取接入；默认空实现）。 */
+    private LandingListener landingListener = LandingListener.NONE;
+
     /** 所属调度器（由 GameScheduler.register 注入；用于取消/结束时注销）。 */
     private volatile GameScheduler scheduler;
 
@@ -120,8 +126,21 @@ public class GameRoom {
      * @param listener 广播回调（不能为 null）
      */
     public GameRoom(List<Member> members, long seed, RoundListener listener) {
+        this(members, seed, listener, BombOccupancy.NONE);
+    }
+
+    /**
+     * 创建对局实例并注入水泡占用查询。
+     *
+     * @param members       成员列表（按加入顺序即槽位顺序，1 ~ MAX_PLAYERS_PER_ROOM 人）
+     * @param seed          地图随机种子
+     * @param listener      广播回调（不能为 null）
+     * @param bombOccupancy 水泡占用查询（不能为 null；默认使用 {@link BombOccupancy#NONE}）
+     */
+    public GameRoom(List<Member> members, long seed, RoundListener listener, BombOccupancy bombOccupancy) {
         Objects.requireNonNull(members, "members");
         this.listener = Objects.requireNonNull(listener, "listener");
+        this.bombOccupancy = Objects.requireNonNull(bombOccupancy, "bombOccupancy");
         if (members.isEmpty() || members.size() > GameConfig.MAX_PLAYERS_PER_ROOM) {
             throw new IllegalArgumentException("对局成员数必须在 1 ~ " + GameConfig.MAX_PLAYERS_PER_ROOM
                     + " 之间，实际为 " + members.size());
@@ -202,6 +221,24 @@ public class GameRoom {
     /** 由调度器注册时注入自身引用。 */
     void attachScheduler(GameScheduler scheduler) {
         this.scheduler = scheduler;
+    }
+
+    /**
+     * 注入/替换水泡占用查询（S-08 接入真实 {@code BombManager}；对局开始前设置）。
+     *
+     * @param bombOccupancy 水泡占用查询（不能为 null）
+     */
+    public void setBombOccupancy(BombOccupancy bombOccupancy) {
+        this.bombOccupancy = Objects.requireNonNull(bombOccupancy, "bombOccupancy");
+    }
+
+    /**
+     * 设置落位事件回调（S-10 拾取接入；测试可采集落位事件）。
+     *
+     * @param landingListener 落位回调（不能为 null；传 null 视为忽略）
+     */
+    public void setLandingListener(LandingListener landingListener) {
+        this.landingListener = landingListener == null ? LandingListener.NONE : landingListener;
     }
 
     // ==================== 输入入口（任意线程，仅入队） ====================
@@ -337,9 +374,31 @@ public class GameRoom {
         }
     }
 
-    /** 占位：单个输入事件处理（S-07 移动方向栈 / S-08 放泡 / S-12 离开）。 */
+    /** 单个输入事件处理：S-07 移动方向栈；S-08 放泡 / S-12 离开暂留空。 */
     private void handleInput(InputEvent event) {
         processedInputCount++;
+        if (event instanceof InputEvent.Move move) {
+            PlayerEntity player = findPlayer(move.playerId());
+            if (player == null || !player.isAlive()) {
+                return;
+            }
+            if (move.down()) {
+                player.pressDirection(move.dir());
+            } else {
+                player.releaseDirection(move.dir());
+            }
+        }
+        // InputEvent.Bomb：S-08 接入；InputEvent.PlayerLeft：S-12 接入
+    }
+
+    /** 按玩家编号查找玩家；不存在返回 {@code null}。 */
+    private PlayerEntity findPlayer(int playerId) {
+        for (PlayerEntity p : players) {
+            if (p.getId() == playerId) {
+                return p;
+            }
+        }
+        return null;
     }
 
     /** 倒计时阶段丢弃全部排队输入，不缓存到 PLAYING。 */
@@ -347,9 +406,57 @@ public class GameRoom {
         inputQueue.clear();
     }
 
-    /** ② 移动更新占位（S-07）。 */
+    /**
+     * ② 移动更新（S-07）：存活玩家按方向栈起步、推进、落位并结转剩余时间连续移动。
+     *
+     * <p>每 tick 对移动中的玩家累加 {@link GameConfig#TICK_MS}（起步的那个 tick 也计入）；
+     * 落位后立即按当前栈顶尝试下一步，被阻挡则原地等待（方向栈不清空，下个 tick 继续尝试）。
+     */
     private void updateMovement() {
-        // S-07
+        for (PlayerEntity player : players) {
+            if (!player.isAlive()) {
+                continue;
+            }
+            if (!player.isMoving()) {
+                tryStartStep(player);
+            }
+            if (!player.isMoving()) {
+                continue;
+            }
+            player.advanceElapsed(GameConfig.TICK_MS);
+            while (player.isMoving() && player.isStepComplete()) {
+                int leftover = player.finishStep();
+                landingListener.onLanded(player.getId(), player.getX(), player.getY());
+                if (!player.isAlive() || !tryStartStep(player)) {
+                    break;
+                }
+                player.setElapsed(leftover);
+            }
+        }
+    }
+
+    /**
+     * 尝试按当前栈顶方向起步：目标格须界内、非 WALL/BOX 且无活跃水泡；成功才更新朝向。
+     *
+     * @return 成功起步返回 {@code true}
+     */
+    private boolean tryStartStep(PlayerEntity player) {
+        Direction dir = player.peekDirection();
+        if (dir == null) {
+            return false;
+        }
+        int targetX = player.getX() + dir.getDx();
+        int targetY = player.getY() + dir.getDy();
+        if (!canEnter(targetX, targetY)) {
+            return false;
+        }
+        player.startStep(dir, targetX, targetY);
+        return true;
+    }
+
+    /** 目标格是否可通行：界内且非 WALL/BOX，且不存在活跃水泡（不检查脚下格，允许离开水泡格）。 */
+    private boolean canEnter(int x, int y) {
+        return map.isWalkable(x, y) && !bombOccupancy.hasBombAt(x, y);
     }
 
     /** ③ 水泡倒计时占位（S-08）。 */
