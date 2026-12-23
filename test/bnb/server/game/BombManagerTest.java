@@ -37,6 +37,7 @@ public final class BombManagerTest {
         testGameRoomMultipleBombsSnapshotOrdered();
         testGameRoomInvalidBombInputs();
         testRealBombManagerMovementIntegration();
+        testOwnerDeathDoesNotStopBombFuse();
 
         System.out.println("========================================");
         System.out.println("BombManagerTest 汇总：通过 " + passed + " 项，失败 " + failed + " 项");
@@ -339,15 +340,25 @@ public final class BombManagerTest {
         assertEquals("STATE bl 仍为空", "", state.getField(6));
         assertEquals("STATE it 仍为空", "", state.getField(7));
 
-        // 继续推进至 tick300：共 150 次 advance（tick151..300），引信归零到期移出
+        // 继续推进至 tick300：共 150 次 advance（tick151..300），引信归零到期移出并产生水柱
         advance(room, 148); // 152 + 148 = 300
         assertEquals("tick300 到期后活跃列表为空", 0, bombs.active().size());
         check("tick300 到期后占用释放", !bombs.hasBombAt(1, 1), "");
         Message at300 = listener.messages.get(listener.messages.size() - 1);
         assertEquals("tick300 快照 tick=150", "150", at300.getField(0));
         assertEquals("到期水泡不再出现在 bm，保留空字段", "", at300.getField(5));
-        assertEquals("bl/it 仍为空", "", at300.getField(6));
-        assertEquals("bl/it 仍为空", "", at300.getField(7));
+        // 爆炸当 tick：水柱覆盖 (1,1) 及可通行邻格 (2,1),(1,2)，idx 按升序且新水柱记为 400ms
+        assertEquals("爆炸当 tick bl 非空（16=(1,1),17=(2,1),31=(1,2)）",
+                "16,400;17,400;31,400", at300.getField(6));
+        assertEquals("bl 不重复（每格一项）", 3, at300.getField(6).split(";").length);
+        assertEquals("STATE it 仍为空", "", at300.getField(7));
+
+        // 水柱持续 400ms：20 tick 后消失，bl 恢复空字段
+        advance(room, 20); // tick320
+        Message at320 = listener.messages.get(listener.messages.size() - 1);
+        assertEquals("tick320 快照 tick=160", "160", at320.getField(0));
+        assertEquals("爆炸 20 tick 后 bl 清空", "", at320.getField(6));
+        assertEquals("tick320 it 仍为空", "", at320.getField(7));
     }
 
     /** 多个泡的 bm 按 id 升序（与玩家槽位/坐标无关）；power 取自各自放置时；每局 id 从 1。 */
@@ -499,6 +510,36 @@ public final class BombManagerTest {
         advance(room, 9); // tick174 落到 (1,1)
         assertEquals("返回水泡原格 (1,1)", "1,1", p.getX() + "," + p.getY());
         check("返回后栈顶 L 撞左外墙停下", !p.isMoving(), "");
+    }
+
+    /** 主人死亡后已放置的水泡仍继续计时，并按时到期产生水柱（S-08 验收补充）。 */
+    private static void testOwnerDeathDoesNotStopBombFuse() {
+        RecordingListener listener = new RecordingListener();
+        GameRoom room = new GameRoom(List.of(new Member(1, "alice")), 42L, listener);
+        advance(room, 150);
+        PlayerEntity p = room.getPlayers().get(0);
+        room.enqueueInput(1, new Message(MessageType.BOMB));
+        room.tick(); // tick151：放置并在 ③ 推进 20ms
+        Bomb bomb = room.getBombManager().bombAt(1, 1).orElseThrow();
+        assertEquals("放置同 tick 引信 2980", 2980, bomb.getFuseRemainMs());
+
+        p.markDead();
+        check("主人死亡", !p.isAlive(), "");
+        room.tick(); // tick152
+        assertEquals("主人死亡后水泡仍继续递减（2960）", 2960, bomb.getFuseRemainMs());
+
+        advance(room, 8); // tick160：共 10 次推进
+        assertEquals("死亡后 10 tick 引信 2800", 2800, bomb.getFuseRemainMs());
+        assertEquals("死亡后水泡仍在活跃列表", 1, room.getBombManager().active().size());
+        check("死亡后水泡仍在占用查询", room.getBombManager().hasBombAt(1, 1), "");
+        Message at160 = listener.messages.get(listener.messages.size() - 1);
+        assertEquals("tick160 快照 pl alive=0", "1,1000,1000,D,0,1,1,1,0", at160.getField(4));
+        assertEquals("tick160 快照 bm 仍在计时", "1,1,1,2800,1", at160.getField(5));
+
+        advance(room, 140); // tick300：共 150 次推进，到期
+        assertEquals("主人死亡后水泡仍按时到期", 0, room.getBombManager().active().size());
+        Message at300 = listener.messages.get(listener.messages.size() - 1);
+        assertEquals("死亡主人水泡到期仍产生水柱", "16,400;17,400;31,400", at300.getField(6));
     }
 
     // ---------------- 辅助 ----------------
