@@ -7,9 +7,10 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * 一次爆炸结算结果（S-09，接口约定 §7.7）。
+ * 一次爆炸结算结果（S-09，接口约定 §7.7；S-10 增补爆炸批次）。
  *
- * <p>包含本 tick 被摧毁的软箱格列表（供 S-10 道具掉落判定使用）与当前全部活跃水柱格映射。
+ * <p>包含本 tick 被摧毁的软箱格列表（供 S-10 道具掉落判定使用）、当前全部活跃水柱格映射，
+ * 以及本 tick 的爆炸批次 {@code blastBatch}（本 tick 新掉落道具的保护批次）。
  */
 public final class ExplosionResult {
 
@@ -19,13 +20,17 @@ public final class ExplosionResult {
     /** 本 tick 被摧毁的软箱格列表（每项 {@code [x, y]}）。 */
     private final List<int[]> destroyedBoxes;
 
-    ExplosionResult(Map<Integer, BlastCell> activeBlasts, List<int[]> destroyedBoxes) {
+    /** 本 tick（本次 process 调用）的爆炸批次。 */
+    private final int blastBatch;
+
+    ExplosionResult(Map<Integer, BlastCell> activeBlasts, List<int[]> destroyedBoxes, int blastBatch) {
         this.activeBlasts = Collections.unmodifiableMap(new TreeMap<>(activeBlasts));
         List<int[]> copy = new ArrayList<>(destroyedBoxes.size());
         for (int[] cell : destroyedBoxes) {
             copy.add(new int[]{cell[0], cell[1]});
         }
         this.destroyedBoxes = Collections.unmodifiableList(copy);
+        this.blastBatch = blastBatch;
     }
 
     /**
@@ -44,5 +49,14 @@ public final class ExplosionResult {
      */
     public List<int[]> getDestroyedBoxes() {
         return destroyedBoxes;
+    }
+
+    /**
+     * 返回本 tick 的爆炸批次（同一 tick 连锁的水柱同属该批次；本 tick 箱毁掉落的道具以它为保护批次）。
+     *
+     * @return 本 tick 爆炸批次
+     */
+    public int getBlastBatch() {
+        return blastBatch;
     }
 }

@@ -59,6 +59,9 @@ public final class ExplosionSystem {
     /** 已分配的最大爆炸序号（每局从 1 开始，每次处理一枚水泡 +1）。 */
     private int lastSeq = 0;
 
+    /** 爆炸批次：每次 process 调用递增（同一 tick 连锁水柱同批次；S-10 道具保护判定使用）。 */
+    private int currentBatch = 0;
+
     /** 软箱被摧毁回调（供 S-10 接入；默认空实现）。 */
     private BoxDestroyedListener boxDestroyedListener = BoxDestroyedListener.NONE;
 
@@ -85,6 +88,7 @@ public final class ExplosionSystem {
 
         // 1. 推进已有水柱并移除到期项（新水柱在本 tick 末尾按 400ms 加入）
         nowMs += GameConfig.TICK_MS;
+        currentBatch++;
         blasts.entrySet().removeIf(entry -> entry.getValue().isExpiredAt(nowMs));
 
         // 2. 初始队列：到期水泡按 id 升序；已处理/已入队集合保证同一水泡只处理一次
@@ -109,7 +113,7 @@ public final class ExplosionSystem {
             int seq = ++lastSeq;
             int ownerId = bomb.getOwnerId();
             // 先覆盖自身所在格
-            cover(bomb.getCx(), bomb.getCy(), ownerId, seq, newExpireAt);
+            cover(bomb.getCx(), bomb.getCy(), ownerId, seq, newExpireAt, currentBatch);
             // 再按上、下、左、右展开
             for (Direction dir : DIRECTIONS) {
                 for (int i = 1; i <= bomb.getPower(); i++) {
@@ -122,7 +126,7 @@ public final class ExplosionSystem {
                     if (tile == TileType.WALL) {
                         break;
                     }
-                    cover(x, y, ownerId, seq, newExpireAt);
+                    cover(x, y, ownerId, seq, newExpireAt, currentBatch);
                     if (tile == TileType.BOX) {
                         map.destroyBox(x, y);
                         destroyedBoxes.add(new int[]{x, y});
@@ -142,26 +146,28 @@ public final class ExplosionSystem {
             }
         }
 
-        return new ExplosionResult(blasts, destroyedBoxes);
+        return new ExplosionResult(blasts, destroyedBoxes, currentBatch);
     }
 
     /**
      * 覆盖单格并合并水柱来源。
      *
-     * <p>已有水柱时：{@code expireAt} 取最大值；{@code ownerId}/{@code seq} 取 {@code seq} 最小的来源。
+     * <p>已有水柱时：{@code expireAt} 取最大值；{@code ownerId}/{@code seq} 取 {@code seq} 最小的来源；
+     * {@code batch} 取最新覆盖批次（最大值）。
      */
-    private void cover(int x, int y, int ownerId, int seq, int expireAt) {
+    private void cover(int x, int y, int ownerId, int seq, int expireAt, int batch) {
         int idx = y * GameConfig.MAP_COLS + x;
         BlastCell old = blasts.get(idx);
         if (old == null) {
-            blasts.put(idx, new BlastCell(ownerId, seq, expireAt));
+            blasts.put(idx, new BlastCell(ownerId, seq, expireAt, batch));
             return;
         }
         int mergedExpireAt = Math.max(old.expireAt(), expireAt);
+        int mergedBatch = Math.max(old.batch(), batch);
         if (seq < old.seq()) {
-            blasts.put(idx, new BlastCell(ownerId, seq, mergedExpireAt));
+            blasts.put(idx, new BlastCell(ownerId, seq, mergedExpireAt, mergedBatch));
         } else {
-            blasts.put(idx, new BlastCell(old.ownerId(), old.seq(), mergedExpireAt));
+            blasts.put(idx, new BlastCell(old.ownerId(), old.seq(), mergedExpireAt, mergedBatch));
         }
     }
 
@@ -201,5 +207,10 @@ public final class ExplosionSystem {
     /** 返回本局已分配的最大爆炸序号（测试观测；未爆炸过为 0）。 */
     public int getLastSeq() {
         return lastSeq;
+    }
+
+    /** 返回最近一次 process 的爆炸批次（测试观测）。 */
+    public int getCurrentBatch() {
+        return currentBatch;
     }
 }
