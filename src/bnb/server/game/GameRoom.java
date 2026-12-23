@@ -8,6 +8,7 @@ import bnb.common.MessageType;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
@@ -31,7 +32,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *   <li>① 消费输入队列（{@code MOVE}/{@code BOMB}）；倒计时阶段与结束阶段丢弃不缓存；</li>
  *   <li>② 更新玩家移动（S-07：方向栈驱动逐格移动、碰撞判定、落位事件）；</li>
  *   <li>③ 水泡倒计时（S-08：活跃水泡引信递减、到期移出）；</li>
- *   <li>④ 爆炸与连锁结算（S-09 占位）；</li>
+ *   <li>④ 爆炸与连锁结算（S-09：水柱衰减、十字传播、连锁引爆）；</li>
  *   <li>⑤ 道具拾取（S-10 占位）；</li>
  *   <li>⑥ 死亡与胜负判定（S-11 占位）；</li>
  *   <li>⑦ 每 {@link GameConfig#SNAPSHOT_INTERVAL_TICKS} 个 tick 组装并广播一次 {@code STATE}。</li>
@@ -44,7 +45,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *
  * <p>快照格式严格按接口约定 §5.3：字段顺序为 {@code tick, phase, remain, map, pl, bm, bl, it}，
  * 列表为空时保留空字段；{@code pl} 按玩家 id 升序；{@code bm} 为当前活跃水泡按 id 升序
- * （S-08）；本阶段 {@code bl}、{@code it} 仍为空。
+ * （S-08）；{@code bl} 为当前活跃水柱按 idx 升序（S-09）；本阶段 {@code it} 仍为空。
  */
 public class GameRoom {
 
@@ -91,6 +92,9 @@ public class GameRoom {
 
     /** 本局水泡管理器（S-08：放置、占用、引信、到期输出）。 */
     private final BombManager bombManager;
+
+    /** 本局爆炸与连锁系统（S-09：水柱状态与爆炸序号随对局重置）。 */
+    private final ExplosionSystem explosionSystem = new ExplosionSystem();
 
     /** 水泡占用查询（S-07 碰撞判定；默认使用本局 {@link #bombManager}，测试可注入假查询）。 */
     private BombOccupancy bombOccupancy;
@@ -248,6 +252,11 @@ public class GameRoom {
         return bombManager;
     }
 
+    /** 返回本局爆炸与连锁系统（S-09；供测试与后续 S-10/S-11 使用）。 */
+    public ExplosionSystem getExplosionSystem() {
+        return explosionSystem;
+    }
+
     /**
      * 设置落位事件回调（S-10 拾取接入；测试可采集落位事件）。
      *
@@ -361,10 +370,10 @@ public class GameRoom {
             consumeInputs();
             // ② 更新玩家移动（S-07）
             updateMovement();
-            // ③ 水泡倒计时（S-08）
-            updateBombs();
-            // ④ 爆炸与连锁结算（S-09 占位）
-            updateExplosions();
+            // ③ 水泡倒计时（S-08）：返回本 tick 到期水泡
+            List<Bomb> newlyExpired = updateBombs();
+            // ④ 爆炸与连锁结算（S-09）：即使无新到期泡也推进已有水柱
+            updateExplosions(newlyExpired);
             // ⑤ 道具拾取（S-10）
             updateItems();
             // ⑥ 死亡与胜负判定（S-11）
@@ -483,16 +492,22 @@ public class GameRoom {
     /**
      * ③ 水泡倒计时（S-08）：推进全部活跃水泡引信并移出到期水泡。
      *
-     * <p>本 tick ① 阶段新放置的水泡也会在此被推进 20ms；到期水泡的爆炸与连锁由 S-09 处理，
-     * 本轮仅从活跃列表移除（不再出现在占用查询与快照 {@code bm} 中）。
+     * <p>本 tick ① 阶段新放置的水泡也会在此被推进 20ms；返回本 tick 到期水泡按 id 升序列表，
+     * 交给 ④ 阶段 {@link ExplosionSystem} 处理爆炸与连锁。
+     *
+     * @return 本 tick 到期水泡（按 id 升序）
      */
-    private void updateBombs() {
-        bombManager.advance(tickCounter);
+    private List<Bomb> updateBombs() {
+        return bombManager.advance(tickCounter);
     }
 
-    /** ④ 爆炸与连锁结算占位（S-09）。 */
-    private void updateExplosions() {
-        // S-09
+    /**
+     * ④ 爆炸与连锁结算（S-09）：每 tick 调用，先衰减/移除已有水柱，再展开本 tick 到期水泡。
+     *
+     * @param newlyExpired 本 tick 到期水泡
+     */
+    private void updateExplosions(List<Bomb> newlyExpired) {
+        explosionSystem.process(newlyExpired, map, bombManager);
     }
 
     /** ⑤ 道具拾取占位（S-10）。 */
@@ -518,10 +533,26 @@ public class GameRoom {
                 map.encode(),
                 encodePlayers(),
                 encodeBombs(),
-                "", // bl（水柱格列表，本轮为空；S-09 接入）
+                encodeBlasts(),
                 ""  // it（道具列表，本轮为空；S-10 接入）
         );
         listener.broadcast(state);
+    }
+
+    /** 编码快照 bl 列表：活跃水柱按 idx 升序，项为 idx,remainMs，项间以 ';' 分隔；无水柱返回空串。 */
+    private String encodeBlasts() {
+        Map<Integer, BlastCell> blasts = explosionSystem.activeBlasts();
+        int nowMs = explosionSystem.getNowMs();
+        StringBuilder sb = new StringBuilder();
+        boolean first = true;
+        for (Map.Entry<Integer, BlastCell> entry : blasts.entrySet()) {
+            if (!first) {
+                sb.append(';');
+            }
+            first = false;
+            sb.append(entry.getKey()).append(',').append(entry.getValue().remainingMs(nowMs));
+        }
+        return sb.toString();
     }
 
     /** 编码快照 bm 列表：当前活跃水泡按 id 升序，项间以 ';' 分隔；无泡时返回空串。 */
