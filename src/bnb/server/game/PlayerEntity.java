@@ -171,6 +171,42 @@ public final class PlayerEntity {
         return maxBombs;
     }
 
+    /**
+     * 受控设置威力（S-10 道具系统 / 测试使用）。
+     *
+     * <p>只接受 {@code GameConfig.DEFAULT_EXPLOSION_RANGE ~ GameConfig.MAX_EXPLOSION_RANGE}（1..5）；
+     * 只影响之后放置的水泡，已放置水泡的威力已在放置时锁定。
+     *
+     * @param power 新威力
+     * @throws IllegalArgumentException 威力超出允许范围
+     */
+    public void setPower(int power) {
+        if (power < GameConfig.DEFAULT_EXPLOSION_RANGE || power > GameConfig.MAX_EXPLOSION_RANGE) {
+            throw new IllegalArgumentException(
+                    "威力必须在 " + GameConfig.DEFAULT_EXPLOSION_RANGE + " ~ " + GameConfig.MAX_EXPLOSION_RANGE
+                            + " 之间，实际为 " + power);
+        }
+        this.power = power;
+    }
+
+    /**
+     * 受控设置水泡上限（S-10 道具系统 / 测试使用）。
+     *
+     * <p>只接受 {@code GameConfig.INITIAL_BOMB_LIMIT ~ GameConfig.MAX_BOMB_LIMIT}（1..5）；
+     * 提升后立即可用于后续放置校验。
+     *
+     * @param maxBombs 新水泡上限
+     * @throws IllegalArgumentException 水泡上限超出允许范围
+     */
+    public void setMaxBombs(int maxBombs) {
+        if (maxBombs < GameConfig.INITIAL_BOMB_LIMIT || maxBombs > GameConfig.MAX_BOMB_LIMIT) {
+            throw new IllegalArgumentException(
+                    "水泡上限必须在 " + GameConfig.INITIAL_BOMB_LIMIT + " ~ " + GameConfig.MAX_BOMB_LIMIT
+                            + " 之间，实际为 " + maxBombs);
+        }
+        this.maxBombs = maxBombs;
+    }
+
     /** 返回速度等级。 */
     public int getSpeed() {
         return speed;
