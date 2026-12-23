@@ -11,7 +11,7 @@ set "CP=out;out-test"
 echo ========================================
 echo Running test classes
 echo ========================================
-for %%T in (bnb.common.GameConfigTest bnb.common.MessageTest bnb.common.MapCodecTest bnb.server.net.ClientConnectionTest bnb.server.net.ConnectionRegistryTest bnb.server.net.MessageRouterTest bnb.server.ServerMainTest bnb.server.lobby.LobbyManagerTest bnb.server.lobby.LoginFlowTest bnb.server.lobby.RoomTest bnb.server.game.GameRoomTest bnb.server.game.GameSchedulerTest bnb.server.game.GameIntegrationTest bnb.server.game.GameMapTest bnb.server.game.PlayerMovementTest) do (
+for %%T in (bnb.common.GameConfigTest bnb.common.MessageTest bnb.common.MapCodecTest bnb.server.net.ClientConnectionTest bnb.server.net.ConnectionRegistryTest bnb.server.net.MessageRouterTest bnb.server.ServerMainTest bnb.server.lobby.LobbyManagerTest bnb.server.lobby.LoginFlowTest bnb.server.lobby.RoomTest bnb.server.game.GameRoomTest bnb.server.game.GameSchedulerTest bnb.server.game.GameIntegrationTest bnb.server.game.GameMapTest bnb.server.game.PlayerMovementTest bnb.server.game.BombManagerTest) do (
   echo --- %%T ---
   java -Dfile.encoding=UTF-8 -cp "%CP%" %%T
   if errorlevel 1 set "FAILED=1"

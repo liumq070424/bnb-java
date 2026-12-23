@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * <ol>
  *   <li>① 消费输入队列（{@code MOVE}/{@code BOMB}）；倒计时阶段与结束阶段丢弃不缓存；</li>
  *   <li>② 更新玩家移动（S-07：方向栈驱动逐格移动、碰撞判定、落位事件）；</li>
- *   <li>③ 水泡倒计时（S-08 占位）；</li>
+ *   <li>③ 水泡倒计时（S-08：活跃水泡引信递减、到期移出）；</li>
  *   <li>④ 爆炸与连锁结算（S-09 占位）；</li>
  *   <li>⑤ 道具拾取（S-10 占位）；</li>
  *   <li>⑥ 死亡与胜负判定（S-11 占位）；</li>
@@ -43,7 +43,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * 本轮不发 {@code GAME_OVER}（超时判定与 {@code GAME_OVER} 留给 S-11/S-12）。
  *
  * <p>快照格式严格按接口约定 §5.3：字段顺序为 {@code tick, phase, remain, map, pl, bm, bl, it}，
- * 列表为空时保留空字段；{@code pl} 按玩家 id 升序；本阶段 {@code bm}、{@code bl}、{@code it} 均为空。
+ * 列表为空时保留空字段；{@code pl} 按玩家 id 升序；{@code bm} 为当前活跃水泡按 id 升序
+ * （S-08）；本阶段 {@code bl}、{@code it} 仍为空。
  */
 public class GameRoom {
 
@@ -88,7 +89,10 @@ public class GameRoom {
     /** 线程安全输入队列：任意线程只能入队，调度线程在 tick 开头消费/丢弃。 */
     private final ConcurrentLinkedQueue<InputEvent> inputQueue = new ConcurrentLinkedQueue<>();
 
-    /** 水泡占用查询（S-07 碰撞判定；默认无泡，S-08 注入真实 BombManager）。 */
+    /** 本局水泡管理器（S-08：放置、占用、引信、到期输出）。 */
+    private final BombManager bombManager;
+
+    /** 水泡占用查询（S-07 碰撞判定；默认使用本局 {@link #bombManager}，测试可注入假查询）。 */
     private BombOccupancy bombOccupancy;
 
     /** 落位事件回调（S-10 拾取接入；默认空实现）。 */
@@ -126,21 +130,28 @@ public class GameRoom {
      * @param listener 广播回调（不能为 null）
      */
     public GameRoom(List<Member> members, long seed, RoundListener listener) {
-        this(members, seed, listener, BombOccupancy.NONE);
+        this(members, seed, listener, new BombManager(), null);
     }
 
     /**
-     * 创建对局实例并注入水泡占用查询。
+     * 创建对局实例并注入水泡占用查询（保留给移动测试使用假查询；本局仍创建自己的 {@link BombManager}）。
      *
      * @param members       成员列表（按加入顺序即槽位顺序，1 ~ MAX_PLAYERS_PER_ROOM 人）
      * @param seed          地图随机种子
      * @param listener      广播回调（不能为 null）
-     * @param bombOccupancy 水泡占用查询（不能为 null；默认使用 {@link BombOccupancy#NONE}）
+     * @param bombOccupancy 水泡占用查询（用于 S-07 移动碰撞判定，不能为 null）
      */
     public GameRoom(List<Member> members, long seed, RoundListener listener, BombOccupancy bombOccupancy) {
+        this(members, seed, listener, new BombManager(), Objects.requireNonNull(bombOccupancy, "bombOccupancy"));
+    }
+
+    /** 统一构造：{@code bombOccupancy} 为 null 时默认使用本局 {@code bombManager}。 */
+    private GameRoom(List<Member> members, long seed, RoundListener listener,
+                     BombManager bombManager, BombOccupancy bombOccupancy) {
         Objects.requireNonNull(members, "members");
         this.listener = Objects.requireNonNull(listener, "listener");
-        this.bombOccupancy = Objects.requireNonNull(bombOccupancy, "bombOccupancy");
+        this.bombManager = Objects.requireNonNull(bombManager, "bombManager");
+        this.bombOccupancy = bombOccupancy == null ? bombManager : bombOccupancy;
         if (members.isEmpty() || members.size() > GameConfig.MAX_PLAYERS_PER_ROOM) {
             throw new IllegalArgumentException("对局成员数必须在 1 ~ " + GameConfig.MAX_PLAYERS_PER_ROOM
                     + " 之间，实际为 " + members.size());
@@ -224,12 +235,17 @@ public class GameRoom {
     }
 
     /**
-     * 注入/替换水泡占用查询（S-08 接入真实 {@code BombManager}；对局开始前设置）。
+     * 注入/替换水泡占用查询（用于移动碰撞判定；默认使用本局 {@link #bombManager}）。
      *
      * @param bombOccupancy 水泡占用查询（不能为 null）
      */
     public void setBombOccupancy(BombOccupancy bombOccupancy) {
         this.bombOccupancy = Objects.requireNonNull(bombOccupancy, "bombOccupancy");
+    }
+
+    /** 返回本局水泡管理器（S-08；供测试与后续 S-09 爆炸系统使用）。 */
+    public BombManager getBombManager() {
+        return bombManager;
     }
 
     /**
@@ -347,7 +363,7 @@ public class GameRoom {
             updateMovement();
             // ③ 水泡倒计时（S-08）
             updateBombs();
-            // ④ 爆炸与连锁结算（S-09）
+            // ④ 爆炸与连锁结算（S-09 占位）
             updateExplosions();
             // ⑤ 道具拾取（S-10）
             updateItems();
@@ -374,7 +390,7 @@ public class GameRoom {
         }
     }
 
-    /** 单个输入事件处理：S-07 移动方向栈；S-08 放泡 / S-12 离开暂留空。 */
+    /** 单个输入事件处理：S-07 移动方向栈；S-08 放泡；S-12 离开暂留空。 */
     private void handleInput(InputEvent event) {
         processedInputCount++;
         if (event instanceof InputEvent.Move move) {
@@ -387,8 +403,13 @@ public class GameRoom {
             } else {
                 player.releaseDirection(move.dir());
             }
+        } else if (event instanceof InputEvent.Bomb bomb) {
+            PlayerEntity player = findPlayer(bomb.playerId());
+            if (player != null) {
+                bombManager.tryPlace(player);
+            }
         }
-        // InputEvent.Bomb：S-08 接入；InputEvent.PlayerLeft：S-12 接入
+        // InputEvent.PlayerLeft：S-12 接入
     }
 
     /** 按玩家编号查找玩家；不存在返回 {@code null}。 */
@@ -459,9 +480,14 @@ public class GameRoom {
         return map.isWalkable(x, y) && !bombOccupancy.hasBombAt(x, y);
     }
 
-    /** ③ 水泡倒计时占位（S-08）。 */
+    /**
+     * ③ 水泡倒计时（S-08）：推进全部活跃水泡引信并移出到期水泡。
+     *
+     * <p>本 tick ① 阶段新放置的水泡也会在此被推进 20ms；到期水泡的爆炸与连锁由 S-09 处理，
+     * 本轮仅从活跃列表移除（不再出现在占用查询与快照 {@code bm} 中）。
+     */
     private void updateBombs() {
-        // S-08
+        bombManager.advance(tickCounter);
     }
 
     /** ④ 爆炸与连锁结算占位（S-09）。 */
@@ -491,11 +517,24 @@ public class GameRoom {
                 String.valueOf(phaseRemainMs),
                 map.encode(),
                 encodePlayers(),
-                "", // bm（水泡列表，本轮为空；S-08 接入）
+                encodeBombs(),
                 "", // bl（水柱格列表，本轮为空；S-09 接入）
                 ""  // it（道具列表，本轮为空；S-10 接入）
         );
         listener.broadcast(state);
+    }
+
+    /** 编码快照 bm 列表：当前活跃水泡按 id 升序，项间以 ';' 分隔；无泡时返回空串。 */
+    private String encodeBombs() {
+        List<Bomb> bombs = bombManager.active();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < bombs.size(); i++) {
+            if (i > 0) {
+                sb.append(';');
+            }
+            sb.append(bombs.get(i).encodeSnapshot());
+        }
+        return sb.toString();
     }
 
     /** 编码快照 pl 列表：按玩家 id 升序，项间以 ';' 分隔。 */
