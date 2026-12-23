@@ -2,6 +2,7 @@ package bnb.server.game;
 
 import bnb.common.Direction;
 import bnb.common.GameConfig;
+import bnb.common.ItemType;
 import bnb.common.Message;
 import bnb.common.MessageType;
 
@@ -10,6 +11,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
@@ -33,7 +35,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *   <li>② 更新玩家移动（S-07：方向栈驱动逐格移动、碰撞判定、落位事件）；</li>
  *   <li>③ 水泡倒计时（S-08：活跃水泡引信递减、到期移出）；</li>
  *   <li>④ 爆炸与连锁结算（S-09：水柱衰减、十字传播、连锁引爆）；</li>
- *   <li>⑤ 道具拾取（S-10 占位）；</li>
+ *   <li>⑤ 道具拾取（S-10：水柱清理旧道具后，对②阶段落位且仍存活的玩家逐条拾取）；</li>
  *   <li>⑥ 死亡与胜负判定（S-11 占位）；</li>
  *   <li>⑦ 每 {@link GameConfig#SNAPSHOT_INTERVAL_TICKS} 个 tick 组装并广播一次 {@code STATE}。</li>
  * </ol>
@@ -45,7 +47,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *
  * <p>快照格式严格按接口约定 §5.3：字段顺序为 {@code tick, phase, remain, map, pl, bm, bl, it}，
  * 列表为空时保留空字段；{@code pl} 按玩家 id 升序；{@code bm} 为当前活跃水泡按 id 升序
- * （S-08）；{@code bl} 为当前活跃水柱按 idx 升序（S-09）；本阶段 {@code it} 仍为空。
+ * （S-08）；{@code bl} 为当前活跃水柱按 idx 升序（S-09）；{@code it} 为当前地上道具
+ * 按 (y,x) 升序（S-10）。
  */
 public class GameRoom {
 
@@ -96,11 +99,17 @@ public class GameRoom {
     /** 本局爆炸与连锁系统（S-09：水柱状态与爆炸序号随对局重置）。 */
     private final ExplosionSystem explosionSystem = new ExplosionSystem();
 
+    /** 本局道具管理器（S-10：掉落、销毁与拾取）。 */
+    private final ItemManager itemManager;
+
     /** 水泡占用查询（S-07 碰撞判定；默认使用本局 {@link #bombManager}，测试可注入假查询）。 */
     private BombOccupancy bombOccupancy;
 
-    /** 落位事件回调（S-10 拾取接入；默认空实现）。 */
+    /** 落位事件回调（S-07 兼容保留；正式拾取不依赖它，见 {@link #tickLandings}）。 */
     private LandingListener landingListener = LandingListener.NONE;
+
+    /** 本 tick ② 阶段产生的落位事件（每条 {playerId, x, y}），在 ⑤ 阶段处理拾取后清空。 */
+    private final List<int[]> tickLandings = new ArrayList<>();
 
     /** 所属调度器（由 GameScheduler.register 注入；用于取消/结束时注销）。 */
     private volatile GameScheduler scheduler;
@@ -134,7 +143,7 @@ public class GameRoom {
      * @param listener 广播回调（不能为 null）
      */
     public GameRoom(List<Member> members, long seed, RoundListener listener) {
-        this(members, seed, listener, new BombManager(), null);
+        this(members, seed, listener, new BombManager(), null, null);
     }
 
     /**
@@ -146,16 +155,48 @@ public class GameRoom {
      * @param bombOccupancy 水泡占用查询（用于 S-07 移动碰撞判定，不能为 null）
      */
     public GameRoom(List<Member> members, long seed, RoundListener listener, BombOccupancy bombOccupancy) {
-        this(members, seed, listener, new BombManager(), Objects.requireNonNull(bombOccupancy, "bombOccupancy"));
+        this(members, seed, listener, new BombManager(), Objects.requireNonNull(bombOccupancy, "bombOccupancy"), null);
     }
 
-    /** 统一构造：{@code bombOccupancy} 为 null 时默认使用本局 {@code bombManager}。 */
+    /**
+     * 创建对局实例并注入道具管理器（测试可注入带固定种子的 {@code Random} 的 {@link ItemManager}）。
+     *
+     * @param members     成员列表（按加入顺序即槽位顺序，1 ~ MAX_PLAYERS_PER_ROOM 人）
+     * @param seed        地图随机种子
+     * @param listener    广播回调（不能为 null）
+     * @param itemManager 道具管理器（不能为 null；默认使用 {@code new Random(seed)} 创建）
+     */
+    public GameRoom(List<Member> members, long seed, RoundListener listener, ItemManager itemManager) {
+        this(members, seed, listener, new BombManager(), null, Objects.requireNonNull(itemManager, "itemManager"));
+    }
+
+    /**
+     * 创建对局实例并同时注入水泡占用查询与道具管理器。
+     *
+     * @param members       成员列表
+     * @param seed          地图随机种子
+     * @param listener      广播回调
+     * @param bombOccupancy 水泡占用查询（不能为 null）
+     * @param itemManager   道具管理器（不能为 null）
+     */
+    public GameRoom(List<Member> members, long seed, RoundListener listener,
+                    BombOccupancy bombOccupancy, ItemManager itemManager) {
+        this(members, seed, listener, new BombManager(),
+                Objects.requireNonNull(bombOccupancy, "bombOccupancy"),
+                Objects.requireNonNull(itemManager, "itemManager"));
+    }
+
+    /**
+     * 统一构造：{@code bombOccupancy} 为 null 时默认使用本局 {@code bombManager}；
+     * {@code itemManager} 为 null 时使用 {@code new Random(seed)} 创建。
+     */
     private GameRoom(List<Member> members, long seed, RoundListener listener,
-                     BombManager bombManager, BombOccupancy bombOccupancy) {
+                     BombManager bombManager, BombOccupancy bombOccupancy, ItemManager itemManager) {
         Objects.requireNonNull(members, "members");
         this.listener = Objects.requireNonNull(listener, "listener");
         this.bombManager = Objects.requireNonNull(bombManager, "bombManager");
         this.bombOccupancy = bombOccupancy == null ? bombManager : bombOccupancy;
+        this.itemManager = itemManager == null ? new ItemManager(new Random(seed)) : itemManager;
         if (members.isEmpty() || members.size() > GameConfig.MAX_PLAYERS_PER_ROOM) {
             throw new IllegalArgumentException("对局成员数必须在 1 ~ " + GameConfig.MAX_PLAYERS_PER_ROOM
                     + " 之间，实际为 " + members.size());
@@ -255,6 +296,11 @@ public class GameRoom {
     /** 返回本局爆炸与连锁系统（S-09；供测试与后续 S-10/S-11 使用）。 */
     public ExplosionSystem getExplosionSystem() {
         return explosionSystem;
+    }
+
+    /** 返回本局道具管理器（S-10；供测试与后续系统使用）。 */
+    public ItemManager getItemManager() {
+        return itemManager;
     }
 
     /**
@@ -373,8 +419,12 @@ public class GameRoom {
             // ③ 水泡倒计时（S-08）：返回本 tick 到期水泡
             List<Bomb> newlyExpired = updateBombs();
             // ④ 爆炸与连锁结算（S-09）：即使无新到期泡也推进已有水柱
-            updateExplosions(newlyExpired);
-            // ⑤ 道具拾取（S-10）
+            ExplosionResult explosionResult = updateExplosions(newlyExpired);
+            // ④ 后续：按本 tick 被毁软箱顺序逐个判定掉落（正式掉落，不依赖可被外部覆盖的 BoxDestroyedListener）
+            for (int[] destroyedBox : explosionResult.getDestroyedBoxes()) {
+                itemManager.onBoxDestroyed(destroyedBox[0], destroyedBox[1], explosionResult.getBlastBatch());
+            }
+            // ⑤ 道具拾取（S-10）：先清理旧道具，再处理本 tick 落位玩家拾取
             updateItems();
             // ⑥ 死亡与胜负判定（S-11）
             evaluateRound();
@@ -443,6 +493,7 @@ public class GameRoom {
      * 落位后立即按当前栈顶尝试下一步，被阻挡则原地等待（方向栈不清空，下个 tick 继续尝试）。
      */
     private void updateMovement() {
+        tickLandings.clear();
         for (PlayerEntity player : players) {
             if (!player.isAlive()) {
                 continue;
@@ -456,6 +507,7 @@ public class GameRoom {
             player.advanceElapsed(GameConfig.TICK_MS);
             while (player.isMoving() && player.isStepComplete()) {
                 int leftover = player.finishStep();
+                tickLandings.add(new int[]{player.getId(), player.getX(), player.getY()});
                 landingListener.onLanded(player.getId(), player.getX(), player.getY());
                 if (!player.isAlive() || !tryStartStep(player)) {
                     break;
@@ -505,14 +557,26 @@ public class GameRoom {
      * ④ 爆炸与连锁结算（S-09）：每 tick 调用，先衰减/移除已有水柱，再展开本 tick 到期水泡。
      *
      * @param newlyExpired 本 tick 到期水泡
+     * @return 本 tick 爆炸结果（被毁软箱与当前活跃水柱）
      */
-    private void updateExplosions(List<Bomb> newlyExpired) {
-        explosionSystem.process(newlyExpired, map, bombManager);
+    private ExplosionResult updateExplosions(List<Bomb> newlyExpired) {
+        return explosionSystem.process(newlyExpired, map, bombManager);
     }
 
-    /** ⑤ 道具拾取占位（S-10）。 */
+    /**
+     * ⑤ 道具阶段（S-10）：每个 PLAYING tick 先用当前活跃水柱清理旧道具，再对本 tick ② 阶段
+     * 落位且当前仍存活的玩家逐条处理拾取（不以 {@code isMoving} 过滤，连续移动落位后可能已开始下一步）。
+     */
     private void updateItems() {
-        // S-10
+        itemManager.expireUnderBlasts(explosionSystem.activeBlasts());
+        for (int[] landing : tickLandings) {
+            PlayerEntity player = findPlayer(landing[0]);
+            if (player == null || !player.isAlive()) {
+                continue;
+            }
+            itemManager.pickupAt(landing[1], landing[2], player);
+        }
+        tickLandings.clear();
     }
 
     /** ⑥ 死亡与胜负判定占位（S-11）。 */
@@ -534,9 +598,27 @@ public class GameRoom {
                 encodePlayers(),
                 encodeBombs(),
                 encodeBlasts(),
-                ""  // it（道具列表，本轮为空；S-10 接入）
+                encodeItems()
         );
         listener.broadcast(state);
+    }
+
+    /** 编码快照 it 列表：地上道具按 (y,x) 升序，项为 cx,cy,type，项间以 ';' 分隔；无道具返回空串。 */
+    private String encodeItems() {
+        Map<Integer, ItemType> items = itemManager.items();
+        StringBuilder sb = new StringBuilder();
+        boolean first = true;
+        for (Map.Entry<Integer, ItemType> entry : items.entrySet()) {
+            if (!first) {
+                sb.append(';');
+            }
+            first = false;
+            int idx = entry.getKey();
+            sb.append(idx % GameConfig.MAP_COLS).append(',')
+                    .append(idx / GameConfig.MAP_COLS).append(',')
+                    .append(entry.getValue().getCode());
+        }
+        return sb.toString();
     }
 
     /** 编码快照 bl 列表：活跃水柱按 idx 升序，项为 idx,remainMs，项间以 ';' 分隔；无水柱返回空串。 */

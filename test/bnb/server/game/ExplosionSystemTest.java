@@ -33,6 +33,7 @@ public final class ExplosionSystemTest {
         testPower3ThirteenCells();
         testWallBorderAndPillarTruncation();
         testSoftBoxDestroyStopsAndRowOfBoxes();
+        testPower5StopsAtFirstOfThreeBoxes();
         testChainABCEachProcessedOnceAndSeqOrder();
         testSameTickAdjacentExpiredEachProcessedOnce();
         testOverlapExpireAtMaxAndMinSeqSource();
@@ -176,6 +177,34 @@ public final class ExplosionSystemTest {
         assertEquals("回调收到 1 次", 1, callbacks.size());
         assertEquals("回调被毁格 (3,1)", "3,1", callbacks.get(0)[0] + "," + callbacks.get(0)[1]);
         assertEquals("result 活跃水柱与查询一致", system.activeBlasts(), result.getActiveBlasts());
+    }
+
+    /** 威力 5 对一排 3 个箱子只毁第一个（覆盖软箱格后停止，后续箱子不被覆盖也不被销毁）。 */
+    private static void testPower5StopsAtFirstOfThreeBoxes() {
+        long seed = findSeedWithBoxesAt(new int[]{3, 1}, new int[]{4, 1}, new int[]{5, 1});
+        GameMap map = GameMap.createDefault(seed);
+        assertEquals("(3,1) 为软箱", TileType.BOX, map.tileAt(3, 1));
+        assertEquals("(4,1) 为软箱", TileType.BOX, map.tileAt(4, 1));
+        assertEquals("(5,1) 为软箱", TileType.BOX, map.tileAt(5, 1));
+        BombManager bombs = new BombManager();
+        PlayerEntity p = new PlayerEntity(1, "a", 0, 2, 1);
+        p.setPower(5);
+        check("威力 5 放泡成功", bombs.tryPlace(p), "");
+        ExplosionSystem system = new ExplosionSystem();
+        ExplosionResult result = system.process(expireAll(bombs), map, bombs);
+
+        Set<Integer> expected = new HashSet<>(Set.of(idx(2, 1), idx(1, 1), idx(3, 1)));
+        assertEquals("威力 5 遇首个箱子后停止：仅覆盖 3 格", 3, system.activeBlasts().size());
+        assertEquals("覆盖位置为中心、左邻与首个箱子格",
+                expected, new HashSet<>(system.activeBlasts().keySet()));
+        check("(4,1) 第二个箱子不被覆盖", !system.hasBlastAt(4, 1), "");
+        check("(5,1) 第三个箱子不被覆盖", !system.hasBlastAt(5, 1), "");
+        assertEquals("只记录 1 个被毁软箱", 1, result.getDestroyedBoxes().size());
+        assertEquals("被毁格为第一个箱子 (3,1)", "3,1",
+                result.getDestroyedBoxes().get(0)[0] + "," + result.getDestroyedBoxes().get(0)[1]);
+        assertEquals("(3,1) 变为 EMPTY", TileType.EMPTY, map.tileAt(3, 1));
+        assertEquals("(4,1) 仍为 BOX", TileType.BOX, map.tileAt(4, 1));
+        assertEquals("(5,1) 仍为 BOX", TileType.BOX, map.tileAt(5, 1));
     }
 
     /** A→B→C 三级连锁：每泡只处理一次，seq 按出队顺序 1,2,3；初始到期泡即使 isExploded=false 也处理。 */
@@ -357,7 +386,9 @@ public final class ExplosionSystemTest {
     private static void testGameRoomStateBlAndMapAfterBoxExplosion() {
         long seed = findSeedWithBoxesAt(new int[]{3, 1}, new int[]{4, 1});
         RecordingListener listener = new RecordingListener();
-        GameRoom room = new GameRoom(List.of(new Member(1, "alice")), seed, listener);
+        // 注入固定随机序列：被毁软箱 (3,1) 必定掉落 POWER（先 0<30 掉落，再 0 选类型）
+        ItemManager itemManager = new ItemManager(new SequenceRandom(0, 0));
+        GameRoom room = new GameRoom(List.of(new Member(1, "alice")), seed, listener, itemManager);
         String initialMap = room.getMap().encode();
         assertEquals("初始 (3,1) 为软箱", TileType.BOX, room.getMap().tileAt(3, 1));
         assertEquals("初始 (4,1) 为软箱", TileType.BOX, room.getMap().tileAt(4, 1));
@@ -402,7 +433,10 @@ public final class ExplosionSystemTest {
         assertEquals("STATE bl 为爆炸当 tick 400ms 且按 idx 升序",
                 "16,400;17,400;18,400", at310.getField(6));
         assertEquals("STATE bl 每格只出现一项", 3, at310.getField(6).split(";").length);
-        assertEquals("STATE it 仍为空", "", at310.getField(7));
+        // S-10：箱毁掉落 POWER 于 (3,1)，被当轮水柱覆盖仍保留（当轮免疫）
+        assertEquals("tick310 箱毁掉落 POWER 出现在 it", "3,1,P", at310.getField(7));
+        assertEquals("tick310 ItemManager 地上有 (3,1) POWER",
+                "POWER", itemManager.itemAt(3, 1).map(Enum::name).orElse("none"));
 
         // 19 tick 后剩余 20ms，20 tick 后消失
         advance(room, 19); // tick329
@@ -416,6 +450,9 @@ public final class ExplosionSystemTest {
         assertEquals("tick330 快照 tick=165", "165", at330.getField(0));
         assertEquals("STATE bl 20 tick 后清空为空字段", "", at330.getField(6));
         assertEquals("STATE map 保持已毁软箱状态", expectedMapText, at330.getField(3));
+        // 水柱消失后道具仍留在地上
+        assertEquals("tick330 水柱消失后道具仍在 it", "3,1,P", at330.getField(7));
+        check("tick330 ItemManager 道具仍在", itemManager.itemAt(3, 1).isPresent(), "");
     }
 
     /** 活跃水柱不阻挡移动：水柱存在期间玩家仍可走入水柱格（死亡判定由 S-11 负责）。 */
@@ -454,6 +491,28 @@ public final class ExplosionSystemTest {
         @Override
         public void broadcast(Message message) {
             messages.add(message);
+        }
+    }
+
+    /** 测试用固定序列随机源：按顺序返回预设的 nextInt(100) 结果，用尽即报错。 */
+    private static final class SequenceRandom extends java.util.Random {
+        private final int[] values;
+        private int index = 0;
+
+        SequenceRandom(int... values) {
+            this.values = values;
+        }
+
+        @Override
+        public int nextInt(int bound) {
+            if (index >= values.length) {
+                throw new AssertionError("SequenceRandom 预设值已用尽（bound=" + bound + "）");
+            }
+            int value = values[index++];
+            if (value < 0 || value >= bound) {
+                throw new AssertionError("SequenceRandom 值 " + value + " 超出 bound=" + bound);
+            }
+            return value;
         }
     }
 

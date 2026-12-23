@@ -25,7 +25,7 @@ for T in bnb.common.GameConfigTest bnb.common.MessageTest bnb.common.MapCodecTes
          bnb.server.lobby.LobbyManagerTest bnb.server.lobby.LoginFlowTest bnb.server.lobby.RoomTest \
          bnb.server.game.GameRoomTest bnb.server.game.GameSchedulerTest bnb.server.game.GameIntegrationTest \
          bnb.server.game.GameMapTest bnb.server.game.PlayerMovementTest bnb.server.game.BombManagerTest \
-         bnb.server.game.ExplosionSystemTest; do
+         bnb.server.game.ExplosionSystemTest bnb.server.game.ItemManagerTest; do
   run java -Dfile.encoding=UTF-8 -cp "out${SEP}out-test" "$T"
 done
 
