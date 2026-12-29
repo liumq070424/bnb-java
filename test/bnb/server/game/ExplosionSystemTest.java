@@ -408,11 +408,21 @@ public final class ExplosionSystemTest {
         assertEquals("玩家走到 (2,1)", "2,1", p.getX() + "," + p.getY());
         check("落位后停住", !p.isMoving(), "");
 
-        // 在 (2,1) 放泡（tick161），等待到期（tick310 共 150 次推进）
+        // 在 (2,1) 放泡（tick161），随后离开爆炸范围到 (1,2)（S-11 死亡判定会真实淘汰水柱内玩家）
         room.enqueueInput(1, new Message(MessageType.BOMB));
         room.tick(); // tick161
         check("(2,1) 生成水泡", room.getBombManager().hasBombAt(2, 1), "");
-        advance(room, 149); // tick310
+        room.enqueueInput(1, new Message(MessageType.MOVE, "L", "1"));
+        room.tick(); // tick162 起步向左
+        room.enqueueInput(1, new Message(MessageType.MOVE, "L", "0"));
+        advance(room, 9); // tick171 落到 (1,1)
+        room.enqueueInput(1, new Message(MessageType.MOVE, "D", "1"));
+        room.tick(); // tick172 起步向下
+        room.enqueueInput(1, new Message(MessageType.MOVE, "D", "0"));
+        advance(room, 9); // tick181 落到 (1,2)（安全格）
+        assertEquals("玩家到达安全格 (1,2)", "1,2", p.getX() + "," + p.getY());
+        advance(room, 129); // tick310
+        check("玩家未被水柱命中仍存活", p.isAlive(), "");
         assertEquals("tick310 水泡到期移出活跃", 0, room.getBombManager().active().size());
         check("tick310 炸弹占用释放", !room.getBombManager().hasBombAt(2, 1), "");
 
@@ -455,42 +465,63 @@ public final class ExplosionSystemTest {
         check("tick330 ItemManager 道具仍在", itemManager.itemAt(3, 1).isPresent(), "");
     }
 
-    /** 活跃水柱不阻挡移动：水柱存在期间玩家仍可走入水柱格（死亡判定由 S-11 负责）。 */
+    /** 活跃水柱不阻挡移动：水柱存在期间玩家仍可走入水柱格（按 S-11 在本 tick 末尾被淘汰并结束回合）。 */
     private static void testGameRoomActiveBlastDoesNotBlockMovement() {
         RecordingListener listener = new RecordingListener();
         GameRoom room = new GameRoom(List.of(new Member(1, "alice")), 42L, listener);
         advance(room, 150);
         PlayerEntity p = room.getPlayers().get(0);
 
-        // 在脚下 (1,1) 放泡并等到 tick300 到期爆炸
+        // 在脚下 (1,1) 放泡，随后走到 (3,1) 避开 tick300 爆炸（清掉 (3,1) 可能的软箱）
         room.enqueueInput(1, new Message(MessageType.BOMB));
         room.tick(); // tick151
-        advance(room, 149); // tick300
+        room.getMap().destroyBox(3, 1);
+        room.enqueueInput(1, new Message(MessageType.MOVE, "R", "1"));
+        advance(room, 10); // tick152..161：落到 (2,1) 并继续走向 (3,1)
+        room.enqueueInput(1, new Message(MessageType.MOVE, "R", "0"));
+        advance(room, 10); // tick162..171：落到 (3,1) 停住
+        assertEquals("玩家到达 (3,1) 避开爆炸", "3,1", p.getX() + "," + p.getY());
+        advance(room, 129); // tick300
         check("tick300 (2,1) 有活跃水柱", room.getExplosionSystem().hasBlastAt(2, 1), "");
         assertEquals("tick300 水柱剩余 400ms",
                 400, room.getExplosionSystem().blastAt(2, 1).orElseThrow()
                         .remainingMs(room.getExplosionSystem().getNowMs()));
 
-        // 向 (2,1) 移动：水柱不阻挡，起步成功
-        room.enqueueInput(1, new Message(MessageType.MOVE, "R", "1"));
+        // 向水柱格 (2,1) 移动：水柱不阻挡起步
+        room.enqueueInput(1, new Message(MessageType.MOVE, "L", "1"));
         room.tick(); // tick301
         check("活跃水柱不阻挡移动：起步成功", p.isMoving(), "");
         assertEquals("移动目标仍为水柱格 (2,1)", "2,1", p.getToX() + "," + p.getToY());
-        assertEquals("朝向更新为 R", bnb.common.Direction.RIGHT, p.getFacing());
-        assertEquals("起步固定点 1100", 1100, p.fixedX());
+        assertEquals("朝向更新为 L", bnb.common.Direction.LEFT, p.getFacing());
+        assertEquals("起步固定点 2900", 2900, p.fixedX());
+        check("progress=0.1 所在格仍为安全格 (3,1)，tick301 仍存活", p.isAlive(), "");
         Message at300 = listener.messages.get(listener.messages.size() - 1);
-        assertEquals("tick300 快照 bl 含 (2,1) 等 3 格",
+        assertEquals("最近快照（tick300 偶数）bl 含 (2,1) 等 3 格",
                 "16,400;17,400;31,400", at300.getField(6));
+
+        // 继续移动：progress≥0.5 后所在格记为目标格 (2,1)，本 tick 末尾被水柱淘汰
+        advance(room, 4); // tick305：progress=0.5
+        check("进入活跃水柱格 progress≥0.5 后本 tick 末尾被淘汰", !p.isAlive(), "");
+        assertEquals("单玩家死亡按 ALL_DEAD 结算", 1, listener.results.size());
+        assertEquals("结束原因 ALL_DEAD", RoundResult.ALL_DEAD, listener.results.get(0).reason());
+        assertEquals("ALL_DEAD winner=0", 0, listener.results.get(0).winnerId());
+        assertEquals("死亡时存活时长正确", "1,0,3100,0", listener.results.get(0).stats());
     }
 
     // ---------------- 辅助 ----------------
 
     private static final class RecordingListener implements RoundListener {
         final List<Message> messages = new ArrayList<>();
+        final List<RoundResult> results = new ArrayList<>();
 
         @Override
         public void broadcast(Message message) {
             messages.add(message);
+        }
+
+        @Override
+        public void onRoundOver(RoundResult result) {
+            results.add(result);
         }
     }
 

@@ -340,9 +340,20 @@ public final class BombManagerTest {
         assertEquals("STATE bl 仍为空", "", state.getField(6));
         assertEquals("STATE it 仍为空", "", state.getField(7));
 
+        // 玩家离开 (1,1) 爆炸范围到 (3,1)，避免 S-11 水柱淘汰结束回合（清掉 (3,1) 可能的软箱）
+        room.getMap().destroyBox(3, 1);
+        room.enqueueInput(1, new Message(MessageType.MOVE, "R", "1"));
+        advance(room, 10); // tick153..162：落到 (2,1) 并继续走向 (3,1)
+        room.enqueueInput(1, new Message(MessageType.MOVE, "R", "0"));
+        advance(room, 10); // tick163..172：落到 (3,1) 停住
+        assertEquals("玩家离开爆炸范围到达 (3,1)", "3,1",
+                room.getPlayers().get(0).getX() + "," + room.getPlayers().get(0).getY());
+
         // 继续推进至 tick300：共 150 次 advance（tick151..300），引信归零到期移出并产生水柱
-        advance(room, 148); // 152 + 148 = 300
+        advance(room, 128); // 172 + 128 = 300
         assertEquals("tick300 到期后活跃列表为空", 0, bombs.active().size());
+        check("玩家与水柱共存：无人死亡回合继续", room.getPlayers().get(0).isAlive()
+                && room.getPlayers().get(1).isAlive(), "");
         check("tick300 到期后占用释放", !bombs.hasBombAt(1, 1), "");
         Message at300 = listener.messages.get(listener.messages.size() - 1);
         assertEquals("tick300 快照 tick=150", "150", at300.getField(0));
@@ -454,6 +465,9 @@ public final class BombManagerTest {
             room2.tick();
         }
         assertEquals("room2 结束阶段 OVER", GameRoom.Phase.OVER, room2.getPhase());
+        assertEquals("room2 超时结算回调一次（单玩家存活按 LAST_SURVIVOR 结束）", 1, l2.results.size());
+        assertEquals("room2 结算原因 LAST_SURVIVOR", RoundResult.LAST_SURVIVOR, l2.results.get(0).reason());
+        assertEquals("room2 结算 winner=1", 1, l2.results.get(0).winnerId());
         room2.enqueueInput(1, new Message(MessageType.BOMB));
         assertEquals("结束阶段 BOMB 直接丢弃不入队", 0, room2.getPendingInputCount());
         advance(room2, 5);
@@ -546,10 +560,16 @@ public final class BombManagerTest {
 
     private static final class RecordingListener implements RoundListener {
         final List<Message> messages = new ArrayList<>();
+        final List<RoundResult> results = new ArrayList<>();
 
         @Override
         public void broadcast(Message message) {
             messages.add(message);
+        }
+
+        @Override
+        public void onRoundOver(RoundResult result) {
+            results.add(result);
         }
     }
 

@@ -352,10 +352,19 @@ public final class ItemManagerTest {
         advance(room, 9); // tick160
         assertEquals("玩家到达 (2,1)", "2,1", p.getX() + "," + p.getY());
 
-        // 放泡并等到 tick310 到期炸毁 (3,1) 软箱
+        // 放泡后离开 (2,1) 爆炸范围到 (1,2)（S-11 死亡判定会真实淘汰水柱内玩家）
         room.enqueueInput(1, new Message(MessageType.BOMB));
         room.tick(); // tick161
-        advance(room, 149); // tick310
+        room.enqueueInput(1, new Message(MessageType.MOVE, "L", "1"));
+        room.tick(); // tick162 起步向左
+        room.enqueueInput(1, new Message(MessageType.MOVE, "L", "0"));
+        advance(room, 9); // tick171 落到 (1,1)
+        room.enqueueInput(1, new Message(MessageType.MOVE, "D", "1"));
+        room.tick(); // tick172 起步向下
+        room.enqueueInput(1, new Message(MessageType.MOVE, "D", "0"));
+        advance(room, 9); // tick181 落到 (1,2)（安全格）
+        advance(room, 129); // tick310 箱毁
+        check("玩家在安全格未被淘汰", p.isAlive(), "");
         assertEquals("箱毁后 (3,1) 变 EMPTY", TileType.EMPTY, room.getMap().tileAt(3, 1));
         assertEquals("未掉落的第二个箱子 (4,1) 仍为 BOX", TileType.BOX, room.getMap().tileAt(4, 1));
         assertEquals("箱毁掉落 POWER 于 (3,1)", Optional.of(ItemType.POWER), itemManager.itemAt(3, 1));
@@ -363,7 +372,7 @@ public final class ItemManagerTest {
         assertEquals("tick310 快照含掉落道具 it=3,1,P", "3,1,P", at310.getField(7));
         assertEquals("tick310 bl 含箱格 (3,1)=idx18", "16,400;17,400;18,400", at310.getField(6));
         assertEquals("拾取前 pl power 仍 1",
-                "1,2000,1000,R,1,1,1,1,0", at310.getField(4));
+                "1,1000,2000,D,1,1,1,1,0", at310.getField(4));
         check("掉落当 tick 未被水柱销毁", itemManager.itemAt(3, 1).isPresent(), "");
 
         // 19 tick 后水柱仍在、道具仍在；20 tick 后水柱消失、道具仍在地上
@@ -376,20 +385,23 @@ public final class ItemManagerTest {
         assertEquals("tick330 水柱消失后 it 仍含道具", "3,1,P", at330.getField(7));
         assertEquals("tick330 bl 空字段", "", at330.getField(6));
 
-        // 走入 (3,1) 落位拾取 POWER
+        // 从 (1,2) 经 (1,1) → (2,1) → (3,1) 走入 (3,1) 落位拾取 POWER（(4,1) 仍为软箱阻挡停下）
+        room.enqueueInput(1, new Message(MessageType.MOVE, "U", "1"));
+        room.tick(); // tick331 起步向上
+        room.enqueueInput(1, new Message(MessageType.MOVE, "U", "0"));
+        advance(room, 9); // tick340 落到 (1,1)
         room.enqueueInput(1, new Message(MessageType.MOVE, "R", "1"));
-        room.tick(); // tick331 起步
-        room.enqueueInput(1, new Message(MessageType.MOVE, "R", "0"));
-        advance(room, 9); // tick340 落位 (3,1)
+        room.tick(); // tick341 起步向右
+        advance(room, 19); // tick342..360：tick350 落 (2,1) 连走，tick360 落 (3,1) 被 (4,1) 软箱挡停
         assertEquals("玩家落到 (3,1)", "3,1", p.getX() + "," + p.getY());
         check("落位后拾取，地面清空", itemManager.itemAt(3, 1).isEmpty(), "");
         assertEquals("拾取 POWER 后 power=2", 2, p.getPower());
         assertEquals("拾取事件 1 次", List.of("1,P"), picks);
-        Message at340 = listener.messages.get(listener.messages.size() - 1);
-        assertEquals("tick340 快照 tick=170", "170", at340.getField(0));
+        Message at360 = listener.messages.get(listener.messages.size() - 1);
+        assertEquals("tick360 快照 tick=180", "180", at360.getField(0));
         assertEquals("STATE pl 反映 power=2",
-                "1,3000,1000,R,1,2,1,1,0", at340.getField(4));
-        assertEquals("STATE it 拾取后清空空字段", "", at340.getField(7));
+                "1,3000,1000,R,1,2,1,1,0", at360.getField(4));
+        assertEquals("STATE it 拾取后清空空字段", "", at360.getField(7));
     }
 
     /** GameRoom 默认使用 new Random(seed)：掉落结果与该种子参考 Random 序列一致。 */
@@ -414,7 +426,16 @@ public final class ItemManagerTest {
         advance(room, 9); // tick160
         room.enqueueInput(1, new Message(MessageType.BOMB));
         room.tick(); // tick161
-        advance(room, 149); // tick310 箱毁
+        // 离开 (2,1) 爆炸范围到 (1,2)，避免单玩家被水柱淘汰导致回合结束
+        room.enqueueInput(1, new Message(MessageType.MOVE, "L", "1"));
+        room.tick(); // tick162 起步向左
+        room.enqueueInput(1, new Message(MessageType.MOVE, "L", "0"));
+        advance(room, 9); // tick171 落到 (1,1)
+        room.enqueueInput(1, new Message(MessageType.MOVE, "D", "1"));
+        room.tick(); // tick172 起步向下
+        room.enqueueInput(1, new Message(MessageType.MOVE, "D", "0"));
+        advance(room, 9); // tick181 落到 (1,2)
+        advance(room, 129); // tick310 箱毁
         assertEquals("默认 seed 的 RNG 掉落类型与 new Random(seed) 一致",
                 Optional.of(expected), room.getItemManager().itemAt(3, 1));
         assertEquals("仅掉落的第一个箱子有道具", 1, room.getItemManager().count());

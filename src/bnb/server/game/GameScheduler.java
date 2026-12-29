@@ -45,6 +45,9 @@ public final class GameScheduler {
     /** 当前注册的进行中对局（线程安全集合；迭代使用快照）。 */
     private final Set<GameRoom> rooms = ConcurrentHashMap.newKeySet();
 
+    /** 登记在共享调度器上的延时任务（S-12 结算返回超时等；线程安全集合，由 tick 按注入时钟检查）。 */
+    private final Set<ScheduledTimeout> timeouts = ConcurrentHashMap.newKeySet();
+
     /** 启动幂等保护。 */
     private final AtomicBoolean started = new AtomicBoolean(false);
 
@@ -117,6 +120,10 @@ public final class GameScheduler {
             room.cancel();
         }
         rooms.clear();
+        for (ScheduledTimeout timeout : timeouts) {
+            timeout.cancelled.set(true);
+        }
+        timeouts.clear();
     }
 
     /** 调度器是否处于运行状态。 */
@@ -158,6 +165,89 @@ public final class GameScheduler {
         return rooms.size();
     }
 
+    // ==================== 共享延时任务（S-12 结算返回超时等） ====================
+
+    /**
+     * 延时任务句柄：用于取消由 {@link #scheduleTimeout(Runnable, long)} 登记的任务。
+     */
+    public final class TimeoutHandle {
+
+        private final ScheduledTimeout timeout;
+
+        private TimeoutHandle(ScheduledTimeout timeout) {
+            this.timeout = timeout;
+        }
+
+        /** 取消任务（幂等）；取消后不会再执行。 */
+        public void cancel() {
+            timeout.cancelled.set(true);
+            timeouts.remove(timeout);
+        }
+
+        /** 任务是否已取消或已执行完毕（测试/观测用）。 */
+        public boolean isCancelled() {
+            return timeout.cancelled.get();
+        }
+    }
+
+    /**
+     * 在共享调度器上登记一个一次性延时任务（不创建新线程）：到期时刻由注入的 {@code clock} 计算，
+     * 在后续 {@link #tick()}（真实模式每 20ms 一次）检测到 {@code now >= deadline} 时执行。
+     *
+     * @param task    到期执行的任务（不能为 null）
+     * @param delayMs 延时毫秒（负数按 0 处理）
+     * @return 任务句柄（可调用 {@link TimeoutHandle#cancel()} 取消）
+     */
+    public TimeoutHandle scheduleTimeout(Runnable task, long delayMs) {
+        Objects.requireNonNull(task, "task");
+        ScheduledTimeout timeout = new ScheduledTimeout(task, clock.getAsLong() + Math.max(0L, delayMs));
+        if (stopped.get()) {
+            timeout.cancelled.set(true);
+            return new TimeoutHandle(timeout);
+        }
+        timeouts.add(timeout);
+        return new TimeoutHandle(timeout);
+    }
+
+    /** 当前尚未触发且未取消的延时任务数（测试观测）。 */
+    public int pendingTimeoutCount() {
+        return timeouts.size();
+    }
+
+    /** 处理到期的延时任务（在调度线程中调用；单个任务异常隔离）。 */
+    private void runDueTimeouts() {
+        if (timeouts.isEmpty()) {
+            return;
+        }
+        long now = clock.getAsLong();
+        for (ScheduledTimeout timeout : timeouts.toArray(new ScheduledTimeout[0])) {
+            if (timeout.cancelled.get()) {
+                timeouts.remove(timeout);
+                continue;
+            }
+            if (now >= timeout.deadlineAt && timeouts.remove(timeout) && !timeout.cancelled.get()) {
+                timeout.cancelled.set(true);
+                try {
+                    timeout.task.run();
+                } catch (Throwable t) {
+                    LOGGER.log(Level.WARNING, "共享调度器延时任务异常（已隔离）", t);
+                }
+            }
+        }
+    }
+
+    /** 延时任务条目。 */
+    private static final class ScheduledTimeout {
+        final Runnable task;
+        final long deadlineAt;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+
+        ScheduledTimeout(Runnable task, long deadlineAt) {
+            this.task = task;
+            this.deadlineAt = deadlineAt;
+        }
+    }
+
     /**
      * 执行一次调度：按注册顺序依次调用各房间 {@link GameRoom#tick()}（单房间异常隔离），
      * 然后若配置了连接登记表，则用 {@code clock} 调用 {@link ConnectionRegistry#checkTimeouts(long)}。
@@ -178,6 +268,7 @@ public final class GameScheduler {
                 rooms.remove(room);
             }
         }
+        runDueTimeouts();
         checkConnectionTimeouts();
     }
 

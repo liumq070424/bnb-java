@@ -31,7 +31,7 @@ public final class GameRoomTest {
         testCountdownTransitionAndSnapshotCadence();
         testInputDiscardAndConsume();
         testCancelStopsAllBroadcasts();
-        testPlayingTimeoutStopsWithoutGameOver();
+        testPlayingTimeoutEmitsTimeoutGameOver();
 
         System.out.println("========================================");
         System.out.println("GameRoomTest 汇总：通过 " + passed + " 项，失败 " + failed + " 项");
@@ -274,8 +274,8 @@ public final class GameRoomTest {
         assertEquals("取消后 snapshotTick 不变", 1, room.getSnapshotTick());
     }
 
-    /** PLAYING 剩余时间归零：停表、标记结束、不发 GAME_OVER、不再快照。 */
-    private static void testPlayingTimeoutStopsWithoutGameOver() {
+    /** PLAYING 剩余时间归零：停表、标记结束、回调 GAME_OVER|TIMEOUT、纯超时不补额外快照、不再广播。 */
+    private static void testPlayingTimeoutEmitsTimeoutGameOver() {
         RecordingListener listener = new RecordingListener();
         GameRoom room = new GameRoom(List.of(new Member(1, "alice"), new Member(2, "bob")), 9L, listener);
         for (int i = 0; i < 150; i++) {
@@ -294,7 +294,7 @@ public final class GameRoomTest {
         check("非取消结束", !room.isCancelled(), "");
         check("isFinished=true", room.isFinished(), "");
 
-        // 快照在偶数 tick 发出；tick 9150 结束本 tick 不发快照 → 2..9148 共 4574 个
+        // 纯 TIMEOUT 且本 tick 无死亡：保持原快照节奏（偶数 tick 2..9148 共 4574 个），不补额外 STATE
         assertEquals("超时结束前共 4574 个快照", 4574, listener.messages.size());
         Message last = listener.messages.get(listener.messages.size() - 1);
         assertEquals("最后快照序号 4574", "4574", last.getField(0));
@@ -307,7 +307,12 @@ public final class GameRoomTest {
                 break;
             }
         }
-        check("结束前仅发送 STATE，未发送 GAME_OVER", onlyState, "");
+        check("广播通道仅发送 STATE（GAME_OVER 经 onRoundOver 回调）", onlyState, "");
+        assertEquals("超时结束 onRoundOver 调用 1 次", 1, listener.results.size());
+        RoundResult result = listener.results.get(0);
+        assertEquals("超时结束原因 TIMEOUT", RoundResult.TIMEOUT, result.reason());
+        assertEquals("超时结束 winner=0", 0, result.winnerId());
+        assertEquals("超时结束 stats 正确", "1,0,180000,1;2,0,180000,1", result.stats());
 
         int count = listener.messages.size();
         room.enqueueInput(1, new Message(MessageType.BOMB));
@@ -316,6 +321,7 @@ public final class GameRoomTest {
             room.tick();
         }
         assertEquals("结束后不再广播任何迟到快照", count, listener.messages.size());
+        assertEquals("结束后不再重复 onRoundOver", 1, listener.results.size());
         assertEquals("结束后 tickCounter 不再增长", 9150, room.getTickCounter());
     }
 
@@ -323,10 +329,16 @@ public final class GameRoomTest {
 
     private static final class RecordingListener implements RoundListener {
         final List<Message> messages = new ArrayList<>();
+        final List<RoundResult> results = new ArrayList<>();
 
         @Override
         public void broadcast(Message message) {
             messages.add(message);
+        }
+
+        @Override
+        public void onRoundOver(RoundResult result) {
+            results.add(result);
         }
     }
 
