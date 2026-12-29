@@ -6,6 +6,8 @@ import bnb.common.MessageType;
 import bnb.server.game.GameRoom;
 import bnb.server.game.GameScheduler;
 import bnb.server.game.Member;
+import bnb.server.game.RoundListener;
+import bnb.server.game.RoundResult;
 import bnb.server.net.RequestException;
 
 import java.util.ArrayList;
@@ -71,6 +73,9 @@ public final class Room {
 
     /** 结算阶段已确认返回房间的成员集合（S-12 完整流程使用）。 */
     private final Set<Session> returned = new HashSet<>();
+
+    /** 结算返回超时任务句柄（S-12；仅 RESULT 阶段存在，由共享 GameScheduler 驱动）。 */
+    private GameScheduler.TimeoutHandle returnTimeout;
 
     /** 当前房主；房间为空时为 null。 */
     private Session host;
@@ -232,17 +237,18 @@ public final class Room {
     }
 
     /**
-     * 离开房间（接口约定 §7.5）。
+     * 离开房间（接口约定 §7.5 / S-12）。
      *
-     * <p>当前实现覆盖 {@link RoomState#WAITING} 的完整逻辑，以及 {@link RoomState#PLAYING} /
-     * {@link RoomState#RESULT} 的基础成员清理入口（对局中的淘汰 / {@code OPPONENTS_LEFT} 结算 /
-     * 结算返回超时等由 S-12 在此基础上补充）：
+     * <p>各阶段处理（全部在 {@code synchronized(this)} 内完成）：
      * <ul>
-     *   <li>从成员、准备集合与已返回集合中移除，并清空 {@code session.room}；</li>
-     *   <li>若离开者为房主，转移给剩余成员中最早加入者（新主机准备状态清零）；</li>
-     *   <li>若仍有剩余成员，向剩余成员广播 {@code ROOM_UPDATE}；</li>
-     *   <li>若 {@code reason == VOLUNTARY}，向离开者发送 {@code ROOM_LEFT|roomId}（断线跳过）；</li>
-     *   <li>若房间变空，标记销毁并在释放 Room 锁后从大厅房间表移除（不发 {@code ROOM_UPDATE}）。</li>
+     *   <li>{@link RoomState#PLAYING}：先向 {@link GameRoom#onPlayerLeft(int)} 投递离开事件，由 S-11
+     *       在下一 tick 标记淘汰并按 {@code OPPONENTS_LEFT} 等规则结算；</li>
+     *   <li>{@link RoomState#RESULT}：从成员与 {@code returned} 移除；剩余在线成员全部已返回则立即
+     *       {@link #resetToWaiting()}，无人则销毁；否则广播 {@code ROOM_UPDATE}；</li>
+     *   <li>{@link RoomState#WAITING}：移除成员、房主转移、广播 {@code ROOM_UPDATE}；</li>
+     *   <li>离开者为房主时转移给剩余成员中最早加入者（准备状态清零）；</li>
+     *   <li>{@code VOLUNTARY} 向离开者发送 {@code ROOM_LEFT|roomId}（断线跳过）；</li>
+     *   <li>房间变空：取消调度与结算超时、标记销毁并从大厅房间表移除（不发 {@code GAME_OVER} / {@code ROOM_UPDATE}）。</li>
      * </ul>
      *
      * @param s      离开的会话
@@ -269,6 +275,11 @@ public final class Room {
             returned.remove(s);
             s.setRoom(null);
 
+            // S-11/S-12：PLAYING 阶段离开把成员投递给 GameRoom，下一 tick 标记淘汰并按 S-11 结算
+            if (state == RoomState.PLAYING && gameRoom != null) {
+                gameRoom.onPlayerLeft(s.getPlayerId());
+            }
+
             if (host == s) {
                 host = members.isEmpty() ? null : members.get(0);
                 if (host != null) {
@@ -277,14 +288,16 @@ public final class Room {
                 }
             }
 
-            // S-12 接入点：PLAYING 中的淘汰事件 / OPPONENTS_LEFT 结算、RESULT 中的返回流程，
-            // 以及非空房间中剩余成员的后续处理。
             becameEmpty = members.isEmpty();
             if (becameEmpty) {
                 destroyed = true;
                 gameGeneration++;
+                cancelReturnTimeoutLocked();
                 gameToCancel = gameRoom;
                 gameRoom = null;
+            } else if (state == RoomState.RESULT && returned.containsAll(members)) {
+                // 剩余在线成员全部已返回：立即重置（只广播一次重置后的 ROOM_UPDATE）
+                resetToWaitingLocked();
             } else {
                 broadcastRoomUpdateLocked();
             }
@@ -363,12 +376,24 @@ public final class Room {
                 }
             }
             final long generation = gameGeneration + 1;
+            cancelReturnTimeoutLocked();
             List<Member> gameMembers = new ArrayList<>(members.size());
             for (Session member : members) {
                 gameMembers.add(new Member(member.getPlayerId(), member.getName()));
             }
             long seed = lobbyManager.nextGameSeed();
-            GameRoom game = new GameRoom(gameMembers, seed, msg -> broadcastGameMessage(generation, msg));
+            RoundListener gameListener = new RoundListener() {
+                @Override
+                public void broadcast(Message msg) {
+                    broadcastGameMessage(generation, msg);
+                }
+
+                @Override
+                public void onRoundOver(RoundResult result) {
+                    Room.this.onRoundOver(generation, result);
+                }
+            };
+            GameRoom game = new GameRoom(gameMembers, seed, gameListener);
             gameGeneration = generation;
             gameRoom = game;
             state = RoomState.PLAYING;
@@ -465,10 +490,24 @@ public final class Room {
     }
 
     /**
-     * 房间重置为等待状态（接口约定 §7.5）：状态置为 {@link RoomState#WAITING}，清空准备与已返回集合，
-     * 并向所有成员广播 {@code ROOM_UPDATE}。幂等：房间已处于 WAITING 时不重复广播。
+     * 回合结束回调（S-11/S-12，接口约定 §7.5）：仅对当前对局代次且房间仍处于
+     * {@link RoomState#PLAYING} 时生效；状态置为 {@link RoomState#RESULT}，清空已返回集合，
+     * 广播 {@code GAME_OVER|reason|winner|stats} 一次，随后立即广播一次 {@code ROOM_UPDATE}
+     * 同步成员变化，并登记 {@link GameConfig#RETURN_TIMEOUT_MS} 返回超时任务（由共享
+     * {@link GameScheduler} 驱动，到期仍在 RESULT 则 {@link #resetToWaiting()}）。重复回调忽略。
      *
-     * <p>S-12 将在此处补充取消结算超时任务与丢弃 {@code GameRoom} 引用。
+     * @param result 回合结算结果
+     */
+    public void onRoundOver(RoundResult result) {
+        synchronized (this) {
+            onRoundOverLocked(gameGeneration, result);
+        }
+    }
+
+    /**
+     * 房间重置为等待状态（接口约定 §7.5 / S-12，幂等）：取消结算返回超时、状态置为
+     * {@link RoomState#WAITING}、清空全部准备与已返回状态、取消并丢弃当前 {@link GameRoom}、
+     * 递增对局代次并向房间内所有成员广播一次 {@code ROOM_UPDATE}（房主保持当前身份）。
      */
     public synchronized void resetToWaiting() {
         resetToWaitingLocked();
@@ -483,8 +522,9 @@ public final class Room {
         }
     }
 
-    /** 状态已由调用方在持锁下置为 WAITING 后才可调用；已处于 WAITING 时为空操作。 */
+    /** 重置为等待状态（需持有 Room 锁）；已处于 WAITING 时不重复广播。 */
     private void resetToWaitingLocked() {
+        cancelReturnTimeoutLocked();
         if (state == RoomState.WAITING) {
             return;
         }
@@ -498,6 +538,61 @@ public final class Room {
             old.cancel();
         }
         broadcastRoomUpdateLocked();
+    }
+
+    /** 取消并清空当前结算返回超时任务（需持有 Room 锁；幂等）。 */
+    private void cancelReturnTimeoutLocked() {
+        if (returnTimeout != null) {
+            returnTimeout.cancel();
+            returnTimeout = null;
+        }
+    }
+
+    /** 登记结算返回超时任务（需持有 Room 锁）：由共享 GameScheduler 按注入时钟驱动，不新建常驻线程。 */
+    private void scheduleReturnTimeoutLocked(long generation) {
+        cancelReturnTimeoutLocked();
+        GameScheduler scheduler = lobbyManager.getGameScheduler();
+        if (scheduler == null) {
+            return;
+        }
+        returnTimeout = scheduler.scheduleTimeout(() -> handleReturnTimeout(generation),
+                GameConfig.RETURN_TIMEOUT_MS);
+    }
+
+    /** 返回超时到期回调（调度线程/手动 tick）：仍在 RESULT 且代次未变时自动回到 WAITING。 */
+    private void handleReturnTimeout(long generation) {
+        synchronized (this) {
+            if (generation != gameGeneration || state != RoomState.RESULT) {
+                return;
+            }
+            returnTimeout = null;
+            resetToWaitingLocked();
+        }
+    }
+
+    /**
+     * 对局结束回调（由 {@link GameRoom} 的监听器在调度线程内调用）：校验当前对局代次与房间状态，
+     * 状态 PLAYING → RESULT、清空已返回集合，并广播 {@code GAME_OVER}（不广播 {@code ROOM_UPDATE}）。
+     */
+    private void onRoundOver(long generation, RoundResult result) {
+        synchronized (this) {
+            onRoundOverLocked(generation, result);
+        }
+    }
+
+    /** 回合结束处理（需持有 Room 锁）：代次不匹配、非 PLAYING 或结果为空时忽略。 */
+    private void onRoundOverLocked(long generation, RoundResult result) {
+        if (result == null || generation != gameGeneration || state != RoomState.PLAYING) {
+            return;
+        }
+        state = RoomState.RESULT;
+        returned.clear();
+        Message gameOver = new Message(MessageType.GAME_OVER,
+                result.reason(), String.valueOf(result.winnerId()), result.stats());
+        broadcastLocked(gameOver);
+        // S-12：GAME_OVER 后立即广播一次 ROOM_UPDATE 同步成员变化（客户端仍停留结算界面）
+        broadcastRoomUpdateLocked();
+        scheduleReturnTimeoutLocked(generation);
     }
 
     /**

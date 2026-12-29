@@ -4,6 +4,12 @@ import bnb.common.GameConfig;
 import bnb.server.ServerMain;
 import bnb.server.ServerTestSupport;
 import bnb.server.ServerTestSupport.ClientSocket;
+import bnb.server.ServerTestSupport.MutableClock;
+import bnb.server.game.GameMap;
+import bnb.server.game.GameRoom;
+import bnb.server.game.GameScheduler;
+import bnb.server.game.PlayerEntity;
+import bnb.server.game.RoundResult;
 import bnb.server.net.ClientConnection;
 import bnb.server.net.RequestException;
 
@@ -50,6 +56,10 @@ public final class RoomTest {
         testLogoutRemovesFromRoomAndDestroysEmptyRoom();
         testRealDisconnectCleansRoom();
         testBackToRoomAndLeaveInPlaying();
+        testFullReturnResetAndRestart();
+        testOneBackAndTimeoutAutoReset();
+        testThreePlayersTwoLeaveOpponentsLeftAndHostTransfer();
+        testResultLeaveAndTimeoutLastReturnInterleavings();
         testConcurrentJoinNeverExceedsCapacity();
         testConcurrentCreateAndJoinSameSessionNoDoubleRoom();
 
@@ -528,6 +538,371 @@ public final class RoomTest {
             env.lobby.leaveRoom(b);
             assertEquals("最后一人 B 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(b, 3000));
             check("房间销毁并移出列表", room.isDestroyed() && env.lobby.listRooms().isEmpty(), "");
+        }
+    }
+
+    /** S-12：2 人全部返回 → WAITING ready 全 0 → 房主再开局使用新 seed/新地图/全新属性，旧局不再广播。 */
+    private static void testFullReturnResetAndRestart() throws Exception {
+        try (Env env = new Env()) {
+            MutableClock clock = new MutableClock(0L);
+            GameScheduler manual = new GameScheduler(clock);
+            env.lobby.setGameScheduler(manual);
+            AtomicInteger seedSeq = new AtomicInteger(1111);
+            env.lobby.setGameSeedSupplier(seedSeq::getAndIncrement);
+
+            Session a = env.login("alice");
+            Session b = env.login("bob");
+            Room room = env.lobby.createRoom(a, "round");
+            env.lobby.joinRoom(b, 1);
+            room.setReady(b, true);
+            env.drainAll();
+            room.requestStart(a);
+            String start = "GAME_START|" + GameConfig.COUNTDOWN_MS + "|" + GameConfig.ROUND_TIME_LIMIT_MS;
+            assertEquals("A 收到 GAME_START", start, env.read(a, 3000));
+            assertEquals("B 收到 GAME_START", start, env.read(b, 3000));
+            GameRoom g1 = room.getGameRoom();
+            check("首局 GameRoom 已创建并注册", g1 != null && manual.activeRoomCount() == 1, "");
+            if (g1 == null) {
+                return;
+            }
+            assertEquals("首局使用种子 1111", 1111L, g1.getSeed());
+            assertEquals("首局地图由种子 1111 生成",
+                    GameMap.createDefault(1111L).encode(), g1.getMap().encode());
+            // 改动首局玩家属性，验证再开局属性全新
+            PlayerEntity g1p1 = g1.getPlayers().get(0);
+            g1p1.setPower(5);
+            g1p1.setMaxBombs(5);
+            g1p1.setSpeed(5);
+            g1p1.addKill();
+            // 模拟首局结束（由 GameRoom 触发）
+            RoundResult r1 = new RoundResult(RoundResult.LAST_SURVIVOR, 1, "1,2,120500,1;2,0,118300,0");
+            room.onRoundOver(r1);
+            String gameOver = "GAME_OVER|LAST_SURVIVOR|1|1,2,120500,1;2,0,118300,0";
+            assertEquals("A 收到 GAME_OVER", gameOver, env.read(a, 3000));
+            assertEquals("B 收到 GAME_OVER", gameOver, env.read(b, 3000));
+            String overUpdate = "ROOM_UPDATE|1|round|1|1:alice:0;2:bob:1";
+            assertEquals("A 收到结算后 ROOM_UPDATE", overUpdate, env.read(a, 3000));
+            assertEquals("B 收到结算后 ROOM_UPDATE", overUpdate, env.read(b, 3000));
+            assertEquals("回合结束状态 RESULT", RoomState.RESULT, room.getState());
+            assertEquals("已登记返回超时任务 1 个", 1, manual.pendingTimeoutCount());
+
+            // 仅 A 返回：不重置
+            room.backToRoom(a);
+            assertEquals("仅 1 人返回仍 RESULT", RoomState.RESULT, room.getState());
+            env.assertNoMessage(a, "未全员返回不广播 A");
+            env.assertNoMessage(b, "未全员返回不广播 B");
+
+            // B 也返回：立即重置为 WAITING，ready 全 0，广播一次 ROOM_UPDATE
+            room.backToRoom(b);
+            assertEquals("全员返回后状态 WAITING", RoomState.WAITING, room.getState());
+            assertEquals("ready 全部清零", "1:alice:0;2:bob:0", room.encodePlayers());
+            assertEquals("房主身份保持 A", a.getPlayerId(), room.getHostId());
+            String resetUpdate = "ROOM_UPDATE|1|round|1|1:alice:0;2:bob:0";
+            assertEquals("A 收到重置 ROOM_UPDATE", resetUpdate, env.read(a, 3000));
+            assertEquals("B 收到重置 ROOM_UPDATE", resetUpdate, env.read(b, 3000));
+            check("重置后丢弃并取消旧 GameRoom", room.getGameRoom() == null && g1.isCancelled(), "");
+            assertEquals("重置后取消旧超时任务", 0, manual.pendingTimeoutCount());
+            assertEquals("重置后调度器无活动对局", 0, manual.activeRoomCount());
+
+            // 旧局迟到广播被丢弃；超时任务已取消不会重复重置
+            for (int i = 0; i < 10; i++) {
+                manual.tick();
+            }
+            clock.advance(GameConfig.RETURN_TIMEOUT_MS + 1000L);
+            manual.tick();
+            env.assertNoMessage(a, "重置后旧局不广播且超时不重复（A）");
+            env.assertNoMessage(b, "重置后旧局不广播且超时不重复（B）");
+            assertEquals("仍为 WAITING", RoomState.WAITING, room.getState());
+
+            // 再次准备并开局：新 seed / 新地图 / 全新属性
+            room.setReady(b, true);
+            String readyUpdate = "ROOM_UPDATE|1|round|1|1:alice:0;2:bob:1";
+            assertEquals("再次准备更新 A", readyUpdate, env.read(a, 3000));
+            assertEquals("再次准备更新 B", readyUpdate, env.read(b, 3000));
+            room.requestStart(a);
+            assertEquals("再开局 A 收到 GAME_START", start, env.read(a, 3000));
+            assertEquals("再开局 B 收到 GAME_START", start, env.read(b, 3000));
+            GameRoom g2 = room.getGameRoom();
+            check("新局创建全新 GameRoom", g2 != null && g2 != g1, "");
+            if (g2 == null) {
+                return;
+            }
+            assertEquals("新局使用新种子 1112", 1112L, g2.getSeed());
+            assertEquals("新局地图由种子 1112 生成",
+                    GameMap.createDefault(1112L).encode(), g2.getMap().encode());
+            check("新局地图与旧局不同", !g2.getMap().encode().equals(GameMap.createDefault(1111L).encode()), "");
+            for (PlayerEntity p : g2.getPlayers()) {
+                check("新局玩家属性全新（id=" + p.getId() + "）",
+                        p.isAlive() && p.getPower() == 1 && p.getMaxBombs() == 1 && p.getSpeed() == 1
+                                && p.getKills() == 0 && p.getSurvivedMs() == 0, "");
+            }
+            assertEquals("新局注册到调度器", 1, manual.activeRoomCount());
+            // 新局按正常节奏广播新地图快照
+            manual.tick();
+            manual.tick();
+            String s1 = env.read(a, 3000);
+            check("新局首个快照来自新地图", s1 != null && s1.startsWith("STATE|1|0|2960|"
+                    + GameMap.createDefault(1112L).encode() + "|"), "got=" + s1);
+        }
+    }
+
+    /** S-12：RESULT 阶段仅 1 人返回，时钟推进 15000ms 由共享调度器自动重置，只广播一次。 */
+    private static void testOneBackAndTimeoutAutoReset() throws Exception {
+        try (Env env = new Env()) {
+            MutableClock clock = new MutableClock(0L);
+            GameScheduler manual = new GameScheduler(clock);
+            env.lobby.setGameScheduler(manual);
+            env.lobby.setGameSeedSupplier(() -> 2024L);
+            Session a = env.login("alice");
+            Session b = env.login("bob");
+            Room room = env.lobby.createRoom(a, "auto");
+            env.lobby.joinRoom(b, 1);
+            room.setReady(b, true);
+            env.drainAll();
+            room.requestStart(a);
+            assertEquals("A GAME_START", "GAME_START|3000|180000", env.read(a, 3000));
+            assertEquals("B GAME_START", "GAME_START|3000|180000", env.read(b, 3000));
+            GameRoom game = room.getGameRoom();
+            room.onRoundOver(new RoundResult(RoundResult.TIMEOUT, 0, "1,0,180000,1;2,0,180000,1"));
+            String over = "GAME_OVER|TIMEOUT|0|1,0,180000,1;2,0,180000,1";
+            assertEquals("A GAME_OVER", over, env.read(a, 3000));
+            assertEquals("B GAME_OVER", over, env.read(b, 3000));
+            String update = "ROOM_UPDATE|1|auto|1|1:alice:0;2:bob:1";
+            assertEquals("A 结算后 ROOM_UPDATE", update, env.read(a, 3000));
+            assertEquals("B 结算后 ROOM_UPDATE", update, env.read(b, 3000));
+            room.backToRoom(a);
+            assertEquals("仅 A 返回仍 RESULT", RoomState.RESULT, room.getState());
+            env.assertNoMessage(a, "未到超时无广播 A");
+            env.assertNoMessage(b, "未到超时无广播 B");
+
+            clock.advance(GameConfig.RETURN_TIMEOUT_MS - 1L);
+            manual.tick();
+            assertEquals("14999ms 仍未超时", RoomState.RESULT, room.getState());
+            env.assertNoMessage(a, "14999ms 不重置 A");
+            env.assertNoMessage(b, "14999ms 不重置 B");
+
+            clock.advance(1L);
+            manual.tick();
+            assertEquals("15000ms 超时自动回到 WAITING", RoomState.WAITING, room.getState());
+            assertEquals("超时重置后 ready 全 0", "1:alice:0;2:bob:0", room.encodePlayers());
+            String reset = "ROOM_UPDATE|1|auto|1|1:alice:0;2:bob:0";
+            assertEquals("A 收到超时重置 ROOM_UPDATE", reset, env.readNonState(a, 3000));
+            assertEquals("B 收到超时重置 ROOM_UPDATE", reset, env.readNonState(b, 3000));
+            check("超时重置取消旧 GameRoom", game != null && game.isCancelled() && room.getGameRoom() == null, "");
+            assertEquals("超时任务已清理", 0, manual.pendingTimeoutCount());
+            clock.advance(60000L);
+            manual.tick();
+            env.assertNoMessage(a, "超时重置不重复广播 A");
+            env.assertNoMessage(b, "超时重置不重复广播 B");
+        }
+    }
+
+    /** S-12：3 人游戏中 2 人离开只剩 1 个存活者 → OPPONENTS_LEFT、胜者正确；房主离开转移。 */
+    private static void testThreePlayersTwoLeaveOpponentsLeftAndHostTransfer() throws Exception {
+        try (Env env = new Env()) {
+            MutableClock clock = new MutableClock(0L);
+            GameScheduler manual = new GameScheduler(clock);
+            env.lobby.setGameScheduler(manual);
+            env.lobby.setGameSeedSupplier(() -> 4242L);
+            Session a = env.login("alice");
+            Session b = env.login("bob");
+            Session c = env.login("carol");
+            Room room = env.lobby.createRoom(a, "three");
+            env.lobby.joinRoom(b, 1);
+            env.lobby.joinRoom(c, 1);
+            room.setReady(b, true);
+            room.setReady(c, true);
+            env.drainAll();
+            room.requestStart(a);
+            String start = "GAME_START|3000|180000";
+            assertEquals("A GAME_START", start, env.read(a, 3000));
+            assertEquals("B GAME_START", start, env.read(b, 3000));
+            assertEquals("C GAME_START", start, env.read(c, 3000));
+            GameRoom game = room.getGameRoom();
+            for (int i = 0; i < 150; i++) {
+                manual.tick();
+            }
+            assertEquals("GameRoom 进入 PLAYING", GameRoom.Phase.PLAYING, game.getPhase());
+            env.drainAll();
+
+            // 房主 A 离开（tick151 elapsed=20）：B 接管房主，C 仍在
+            env.lobby.leaveRoom(a);
+            assertEquals("A 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(a, 3000));
+            String updateBc = "ROOM_UPDATE|1|three|2|2:bob:0;3:carol:1";
+            assertEquals("B 收到房主转移 ROOM_UPDATE", updateBc, env.readNonState(b, 3000));
+            assertEquals("C 收到房主转移 ROOM_UPDATE", updateBc, env.readNonState(c, 3000));
+            check("房主转移给 B", room.isHost(b) && room.getHostId() == b.getPlayerId(), "");
+            assertEquals("离开后仍 PLAYING", RoomState.PLAYING, room.getState());
+            manual.tick(); // tick151：处理 A 离开，剩 2 人未结算
+            check("剩 2 人不结算", game != null && !game.isRoundOver() && room.getState() == RoomState.PLAYING, "");
+            env.assertNoMessage(b, "tick151 无结算广播 B");
+            env.assertNoMessage(c, "tick151 无结算广播 C");
+
+            // B 离开（tick152 elapsed=40）：C 为唯一非离开玩家且存活 → OPPONENTS_LEFT winner=C
+            env.lobby.leaveRoom(b);
+            assertEquals("B 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(b, 3000));
+            assertEquals("C 收到只剩自己 ROOM_UPDATE",
+                    "ROOM_UPDATE|1|three|3|3:carol:0", env.readNonState(c, 3000));
+            check("房主转移给 C", room.isHost(c) && room.getHostId() == c.getPlayerId(), "");
+            manual.tick(); // tick152
+            assertEquals("C 收到 OPPONENTS_LEFT GAME_OVER",
+                    "GAME_OVER|OPPONENTS_LEFT|3|1,0,20,0;2,0,40,0;3,0,40,1",
+                    env.readNonState(c, 3000));
+            assertEquals("GAME_OVER 后 C 收到 ROOM_UPDATE 同步成员",
+                    "ROOM_UPDATE|1|three|3|3:carol:0", env.readNonState(c, 3000));
+            assertEquals("房间进入 RESULT", RoomState.RESULT, room.getState());
+            check("GameRoom 已结束并注销", game != null && game.isRoundOver()
+                    && manual.activeRoomCount() == 0, "");
+            assertEquals("登记返回超时", 1, manual.pendingTimeoutCount());
+
+            // 唯一剩余者 C 返回 → 重置，房主保持 C
+            room.backToRoom(c);
+            assertEquals("C 返回后 WAITING", RoomState.WAITING, room.getState());
+            assertEquals("重置后仅剩 C 且未准备", "3:carol:0", room.encodePlayers());
+            check("房主保持 C", room.isHost(c), "");
+            assertEquals("C 收到重置 ROOM_UPDATE",
+                    "ROOM_UPDATE|1|three|3|3:carol:0", env.readNonState(c, 3000));
+            assertEquals("重置后超时任务取消", 0, manual.pendingTimeoutCount());
+        }
+    }
+
+    /** S-12：RESULT 阶段离开（触发/不触发重置）与超时、最后返回两种先后交错均只重置一次、只广播一次。 */
+    private static void testResultLeaveAndTimeoutLastReturnInterleavings() throws Exception {
+        // 场景 1：RESULT 中 A 已返回，B 离开 → 剩余 A 已返回，立即重置且只广播一次
+        try (Env env = new Env()) {
+            MutableClock clock = new MutableClock(0L);
+            GameScheduler manual = new GameScheduler(clock);
+            env.lobby.setGameScheduler(manual);
+            env.lobby.setGameSeedSupplier(() -> 77L);
+            Session a = env.login("alice");
+            Session b = env.login("bob");
+            Room room = env.lobby.createRoom(a, "res1");
+            env.lobby.joinRoom(b, 1);
+            room.setReady(b, true);
+            env.drainAll();
+            room.requestStart(a);
+            assertEquals("A GAME_START", "GAME_START|3000|180000", env.read(a, 3000));
+            assertEquals("B GAME_START", "GAME_START|3000|180000", env.read(b, 3000));
+            GameRoom game = room.getGameRoom();
+            room.onRoundOver(new RoundResult(RoundResult.ALL_DEAD, 0, "1,0,100,0;2,0,100,0"));
+            String over = "GAME_OVER|ALL_DEAD|0|1,0,100,0;2,0,100,0";
+            assertEquals("A GAME_OVER", over, env.read(a, 3000));
+            assertEquals("B GAME_OVER", over, env.read(b, 3000));
+            String overUpdate = "ROOM_UPDATE|1|res1|1|1:alice:0;2:bob:1";
+            assertEquals("A 结算后 ROOM_UPDATE", overUpdate, env.read(a, 3000));
+            assertEquals("B 结算后 ROOM_UPDATE", overUpdate, env.read(b, 3000));
+            room.backToRoom(a);
+            check("仅 A 返回仍 RESULT", room.getState() == RoomState.RESULT, "");
+
+            env.lobby.leaveRoom(b);
+            assertEquals("B 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(b, 3000));
+            String reset = "ROOM_UPDATE|1|res1|1|1:alice:0";
+            assertEquals("A 收到一次重置 ROOM_UPDATE", reset, env.readNonState(a, 3000));
+            assertEquals("RESULT 离开后剩余已全部返回 → WAITING", RoomState.WAITING, room.getState());
+            check("房间未销毁且房主仍为 A", !room.isDestroyed() && room.isHost(a), "");
+            check("旧 GameRoom 取消并丢弃", game != null && game.isCancelled() && room.getGameRoom() == null, "");
+            assertEquals("超时任务取消", 0, manual.pendingTimeoutCount());
+            env.assertNoMessage(a, "只广播一次重置 A");
+            env.assertNoMessage(b, "离开者无额外广播 B");
+        }
+
+        // 场景 2：RESULT 中无人返回，A 离开 → 剩 B 未返回，保持 RESULT 并广播更新；超时后自动重置
+        try (Env env = new Env()) {
+            MutableClock clock = new MutableClock(0L);
+            GameScheduler manual = new GameScheduler(clock);
+            env.lobby.setGameScheduler(manual);
+            env.lobby.setGameSeedSupplier(() -> 78L);
+            Session a = env.login("alice");
+            Session b = env.login("bob");
+            Room room = env.lobby.createRoom(a, "res2");
+            env.lobby.joinRoom(b, 1);
+            room.setReady(b, true);
+            env.drainAll();
+            room.requestStart(a);
+            assertEquals("A GAME_START", "GAME_START|3000|180000", env.read(a, 3000));
+            assertEquals("B GAME_START", "GAME_START|3000|180000", env.read(b, 3000));
+            room.onRoundOver(new RoundResult(RoundResult.LAST_SURVIVOR, 1, "1,0,1,1;2,0,1,0"));
+            assertEquals("A GAME_OVER", "GAME_OVER|LAST_SURVIVOR|1|1,0,1,1;2,0,1,0", env.read(a, 3000));
+            assertEquals("B GAME_OVER", "GAME_OVER|LAST_SURVIVOR|1|1,0,1,1;2,0,1,0", env.read(b, 3000));
+            String overUpdate = "ROOM_UPDATE|1|res2|1|1:alice:0;2:bob:1";
+            assertEquals("A 结算后 ROOM_UPDATE", overUpdate, env.read(a, 3000));
+            assertEquals("B 结算后 ROOM_UPDATE", overUpdate, env.read(b, 3000));
+
+            env.lobby.leaveRoom(a);
+            assertEquals("A 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(a, 3000));
+            assertEquals("B 收到成员变化 ROOM_UPDATE（未重置）",
+                    "ROOM_UPDATE|1|res2|2|2:bob:0", env.readNonState(b, 3000));
+            assertEquals("B 未返回仍 RESULT", RoomState.RESULT, room.getState());
+            check("房主转移给 B", room.isHost(b), "");
+            assertEquals("超时任务仍在", 1, manual.pendingTimeoutCount());
+            clock.advance(GameConfig.RETURN_TIMEOUT_MS);
+            manual.tick();
+            assertEquals("超时后自动 WAITING", RoomState.WAITING, room.getState());
+            assertEquals("B 收到重置 ROOM_UPDATE",
+                    "ROOM_UPDATE|1|res2|2|2:bob:0", env.readNonState(b, 3000));
+            env.assertNoMessage(b, "只广播一次重置 B");
+        }
+
+        // 场景 3：超时与最后返回交错（两种顺序）均只重置一次、只广播一次重置 ROOM_UPDATE
+        try (Env env = new Env()) {
+            MutableClock clock = new MutableClock(0L);
+            GameScheduler manual = new GameScheduler(clock);
+            env.lobby.setGameScheduler(manual);
+            AtomicInteger seedSeq = new AtomicInteger(801);
+            env.lobby.setGameSeedSupplier(seedSeq::getAndIncrement);
+            Session a = env.login("alice");
+            Session b = env.login("bob");
+            Room room = env.lobby.createRoom(a, "race");
+            env.lobby.joinRoom(b, 1);
+            String start = "GAME_START|3000|180000";
+            String over = "GAME_OVER|TIMEOUT|0|1,0,180000,1;2,0,180000,1";
+            String overUpdate = "ROOM_UPDATE|1|race|1|1:alice:0;2:bob:1";
+            String reset = "ROOM_UPDATE|1|race|1|1:alice:0;2:bob:0";
+
+            // 顺序 1：到达超时时刻后，最后一名成员先返回触发重置，再 tick（超时任务已取消）
+            room.setReady(b, true);
+            env.drainAll();
+            room.requestStart(a);
+            assertEquals("顺序1 A GAME_START", start, env.read(a, 3000));
+            assertEquals("顺序1 B GAME_START", start, env.read(b, 3000));
+            room.onRoundOver(new RoundResult(RoundResult.TIMEOUT, 0, "1,0,180000,1;2,0,180000,1"));
+            assertEquals("顺序1 A GAME_OVER", over, env.read(a, 3000));
+            assertEquals("顺序1 B GAME_OVER", over, env.read(b, 3000));
+            assertEquals("顺序1 A overUpdate", overUpdate, env.read(a, 3000));
+            assertEquals("顺序1 B overUpdate", overUpdate, env.read(b, 3000));
+            room.backToRoom(a);
+            clock.advance(GameConfig.RETURN_TIMEOUT_MS);
+            room.backToRoom(b); // 先于 timeout 任务执行
+            assertEquals("顺序1 A 重置更新", reset, env.read(a, 3000));
+            assertEquals("顺序1 B 重置更新", reset, env.read(b, 3000));
+            assertEquals("顺序1 WAITING", RoomState.WAITING, room.getState());
+            manual.tick(); // 到期超时任务已被取消
+            env.assertNoMessage(a, "顺序1 超时不重复重置 A");
+            env.assertNoMessage(b, "顺序1 超时不重复重置 B");
+            assertEquals("顺序1 超时任务已清理", 0, manual.pendingTimeoutCount());
+            assertEquals("顺序1 WAITING 保持", RoomState.WAITING, room.getState());
+
+            // 顺序 2：到达超时时刻后，timeout 先执行重置，再收到最后一名成员的 BACK_TO_ROOM → 417 且无额外广播
+            room.setReady(b, true);
+            env.drainAll();
+            room.requestStart(a);
+            assertEquals("顺序2 A GAME_START", start, env.read(a, 3000));
+            assertEquals("顺序2 B GAME_START", start, env.read(b, 3000));
+            room.onRoundOver(new RoundResult(RoundResult.TIMEOUT, 0, "1,0,180000,1;2,0,180000,1"));
+            assertEquals("顺序2 A GAME_OVER", over, env.read(a, 3000));
+            assertEquals("顺序2 B GAME_OVER", over, env.read(b, 3000));
+            assertEquals("顺序2 A overUpdate", overUpdate, env.read(a, 3000));
+            assertEquals("顺序2 B overUpdate", overUpdate, env.read(b, 3000));
+            room.backToRoom(a);
+            clock.advance(GameConfig.RETURN_TIMEOUT_MS);
+            manual.tick(); // 超时先重置
+            assertEquals("顺序2 A 重置更新", reset, env.read(a, 3000));
+            assertEquals("顺序2 B 重置更新", reset, env.read(b, 3000));
+            assertEquals("顺序2 WAITING", RoomState.WAITING, room.getState());
+            expectCode("顺序2 超时后 BACK_TO_ROOM → 417", 417, () -> room.backToRoom(b));
+            env.assertNoMessage(a, "顺序2 无额外广播 A");
+            env.assertNoMessage(b, "顺序2 无额外广播 B");
+            assertEquals("顺序2 仍 WAITING", RoomState.WAITING, room.getState());
         }
     }
 

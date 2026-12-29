@@ -25,6 +25,7 @@ public final class GameSchedulerTest {
         testSharedSchedulerManualTickMultipleRooms();
         testSingleRoomExceptionIsolation();
         testCancelUnregistersAndStopsBroadcast();
+        testSharedTimeoutUsesInjectedClockAndTick();
         testRealSchedulerMultipleRoomsCadenceAndInterval();
 
         System.out.println("========================================");
@@ -111,6 +112,41 @@ public final class GameSchedulerTest {
         }
         assertEquals("取消后调度器不再产生该房间快照", 1, listener.messages.size());
         assertEquals("取消后 tickCounter 停止", 2, room.getTickCounter());
+    }
+
+    /** S-12 共享延时任务：按注入时钟在 tick 中到期执行、一次性、可取消、stop 清理。 */
+    private static void testSharedTimeoutUsesInjectedClockAndTick() {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1000L);
+        GameScheduler scheduler = new GameScheduler(now::get);
+        java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger();
+        GameScheduler.TimeoutHandle handle = scheduler.scheduleTimeout(ran::incrementAndGet, 15000L);
+        assertEquals("登记后待处理延时任务 1 个", 1, scheduler.pendingTimeoutCount());
+        scheduler.tick();
+        assertEquals("未到时刻不执行", 0, ran.get());
+        now.addAndGet(14999L);
+        scheduler.tick();
+        assertEquals("差 1ms 不执行", 0, ran.get());
+        now.addAndGet(1L);
+        scheduler.tick();
+        assertEquals("到期在 tick 中执行一次", 1, ran.get());
+        scheduler.tick();
+        assertEquals("一次性任务不重复执行", 1, ran.get());
+        check("执行后句柄标记已结束", handle.isCancelled(), "");
+        assertEquals("执行后无待处理任务", 0, scheduler.pendingTimeoutCount());
+
+        GameScheduler.TimeoutHandle cancelled = scheduler.scheduleTimeout(() -> ran.incrementAndGet(), 10L);
+        cancelled.cancel();
+        now.addAndGet(100L);
+        scheduler.tick();
+        assertEquals("取消后的任务不执行", 1, ran.get());
+        check("取消后句柄 isCancelled", cancelled.isCancelled(), "");
+
+        scheduler.scheduleTimeout(() -> ran.incrementAndGet(), 10L);
+        scheduler.stop();
+        assertEquals("stop 清理待处理延时任务", 0, scheduler.pendingTimeoutCount());
+        now.addAndGet(100L);
+        scheduler.tick();
+        assertEquals("stop 后不再执行", 1, ran.get());
     }
 
     /** 真实单线程定时器：两个房间共用调度器，周期约 40ms 广播快照、tick 严格递增且相互独立。 */

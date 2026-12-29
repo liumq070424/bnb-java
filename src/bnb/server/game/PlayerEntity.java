@@ -240,6 +240,26 @@ public final class PlayerEntity {
         return survivedMs;
     }
 
+    /**
+     * 击杀数 +1（S-11 击杀归属结算；自身死亡同 tick 仍可被调用）。
+     */
+    public void addKill() {
+        kills++;
+    }
+
+    /**
+     * 设置存活时长（毫秒，S-11 死亡 / 离开 / 回合结束时结算）。
+     *
+     * @param survivedMs 存活毫秒数（>= 0）
+     * @throws IllegalArgumentException 参数为负
+     */
+    public void setSurvivedMs(int survivedMs) {
+        if (survivedMs < 0) {
+            throw new IllegalArgumentException("存活时长不能为负：" + survivedMs);
+        }
+        this.survivedMs = survivedMs;
+    }
+
     // ==================== 移动状态（S-07） ====================
 
     /** 返回当前步起点格列坐标（空闲时等于 {@link #getX()}）。 */

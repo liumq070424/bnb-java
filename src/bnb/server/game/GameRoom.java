@@ -8,10 +8,13 @@ import bnb.common.MessageType;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
@@ -29,21 +32,25 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * <p>单线程约束：除 {@link #enqueueInput(int, Message)}、{@link #onPlayerLeft(int)}、
  * {@link #cancel()} 与只读构造外，所有状态只在调度线程的 {@link #tick()} 中读写。
  *
- * <p>{@link #tick()} 固定顺序：
+ * <p>{@link #tick()} 固定顺序（S-06 / S-10 / S-11）：
  * <ol>
- *   <li>① 消费输入队列（{@code MOVE}/{@code BOMB}）；倒计时阶段与结束阶段丢弃不缓存；</li>
+ *   <li>① 消费输入队列（{@code MOVE}/{@code BOMB}/{@code PlayerLeft}）；倒计时阶段与结束阶段丢弃不缓存；</li>
  *   <li>② 更新玩家移动（S-07：方向栈驱动逐格移动、碰撞判定、落位事件）；</li>
  *   <li>③ 水泡倒计时（S-08：活跃水泡引信递减、到期移出）；</li>
- *   <li>④ 爆炸与连锁结算（S-09：水柱衰减、十字传播、连锁引爆）；</li>
- *   <li>⑤ 道具拾取（S-10：水柱清理旧道具后，对②阶段落位且仍存活的玩家逐条拾取）；</li>
- *   <li>⑥ 死亡与胜负判定（S-11 占位）；</li>
- *   <li>⑦ 每 {@link GameConfig#SNAPSHOT_INTERVAL_TICKS} 个 tick 组装并广播一次 {@code STATE}。</li>
+ *   <li>④ 爆炸与连锁结算（S-09：水柱衰减、十字传播、连锁引爆；软箱摧毁掉落；水柱清理旧道具）；</li>
+ *   <li>④后 死亡结算（S-11：收集并统一应用水柱命中，更新存活/击杀/存活时长）；</li>
+ *   <li>⑤ 道具拾取（S-10：仅仍存活且本 tick 落位的玩家逐条拾取）；</li>
+ *   <li>⑥ 胜负判定（S-11：仅在本 tick 有死亡、到达限时或处理了离开事件时调用）；</li>
+ *   <li>⑦ 广播 {@code STATE}/{@code DEAD}；每 {@link GameConfig#SNAPSHOT_INTERVAL_TICKS} 个 tick 一次快照，
+ *       有死亡的 tick 额外补发一份含死亡结果的快照（与正常快照点合并），随后发送 {@code DEAD}；
+ *       回合结束则先发最终快照与 {@code DEAD}，再回调 {@link RoundListener#onRoundOver(RoundResult)}。</li>
  * </ol>
  *
  * <p>阶段计时：每个 tick 递减 {@code phaseRemain} {@link GameConfig#TICK_MS} 毫秒。
  * {@code COUNTDOWN} 减到 0 的同一个 tick 切到 {@link Phase#PLAYING} 并将 {@code phaseRemain} 置为
- * {@link GameConfig#ROUND_TIME_LIMIT_MS}（180000）；{@code PLAYING} 减到 0 时停表、标记结束并停止调度，
- * 本轮不发 {@code GAME_OVER}（超时判定与 {@code GAME_OVER} 留给 S-11/S-12）。
+ * {@link GameConfig#ROUND_TIME_LIMIT_MS}（180000）；{@code PLAYING} 的 elapsed 全部由 tick 推导
+ * （{@code ROUND_TIME_LIMIT_MS - phaseRemainMs}）。到达限时的那个 tick 仍完整执行本 tick 的②~⑥
+ * 后再结算（同 tick 死亡与超时冲突时死亡结果优先），纯超时且无死亡不补发额外 {@code STATE}。
  *
  * <p>快照格式严格按接口约定 §5.3：字段顺序为 {@code tick, phase, remain, map, pl, bm, bl, it}，
  * 列表为空时保留空字段；{@code pl} 按玩家 id 升序；{@code bm} 为当前活跃水泡按 id 升序
@@ -102,6 +109,12 @@ public class GameRoom {
     /** 本局道具管理器（S-10：掉落、销毁与拾取）。 */
     private final ItemManager itemManager;
 
+    /** 本局死亡/胜负判定器（S-11）；无状态纯逻辑，可跨局复用但按实例持有便于测试与语义清晰。 */
+    private final RoundJudge roundJudge = new RoundJudge();
+
+    /** 本局已离开/断线的玩家编号集合（累计；用于 OPPONENTS_LEFT 判定；只由调度线程修改）。 */
+    private final Set<Integer> leftPlayerIds = new LinkedHashSet<>();
+
     /** 水泡占用查询（S-07 碰撞判定；默认使用本局 {@link #bombManager}，测试可注入假查询）。 */
     private BombOccupancy bombOccupancy;
 
@@ -132,8 +145,11 @@ public class GameRoom {
     /** 取消标志（任意线程可置位；取消后不再 tick/不再广播）。 */
     private volatile boolean cancelled = false;
 
-    /** 是否因 PLAYING 倒计时归零而结束（只由调度线程置位）。 */
+    /** 是否已产生回合结算并结束（只由调度线程置位；每局至多一次）。 */
     private boolean roundOver = false;
+
+    /** 本局结算结果（未结束时为 null）。 */
+    private RoundResult roundResult;
 
     /**
      * 创建对局实例。
@@ -259,7 +275,7 @@ public class GameRoom {
         return inputQueue.size();
     }
 
-    /** 对局是否已结束（超时结束或已取消）。 */
+    /** 对局是否已结束（回合已结算或已取消）。 */
     public boolean isFinished() {
         return cancelled || roundOver;
     }
@@ -269,9 +285,14 @@ public class GameRoom {
         return cancelled;
     }
 
-    /** 是否因 PLAYING 剩余时间归零而结束。 */
+    /** 本轮是否已结束（已产生回合结算结果并发出 {@code GAME_OVER} 回调）。 */
     public boolean isRoundOver() {
         return roundOver;
+    }
+
+    /** 返回本局结算结果（未结束时为 {@code null}；S-11）。 */
+    public RoundResult getRoundResult() {
+        return roundResult;
     }
 
     /** 由调度器注册时注入自身引用。 */
@@ -376,8 +397,10 @@ public class GameRoom {
      * 推进一个 tick（仅由 {@link GameScheduler} 调度线程调用；测试可手动连续调用）。
      *
      * <p>阶段计时先按 {@link GameConfig#TICK_MS} 递减（确保首快照在 COUNTDOWN 第 2 tick 的 remain=2960）；
-     * 随后按固定顺序执行 ①~⑥（本轮除输入消费外均为占位空实现），最后在每
-     * {@link GameConfig#SNAPSHOT_INTERVAL_TICKS} 个 tick 广播一次 {@code STATE}。
+     * 随后按固定顺序执行 ①~⑥，最后在每 {@link GameConfig#SNAPSHOT_INTERVAL_TICKS} 个 tick 广播一次
+     * {@code STATE}；有死亡的 tick 额外补发一份含死亡结果的 {@code STATE}（与正常快照点合并不重复），
+     * 随后按 {@code playerId} 升序发送 {@code DEAD}；回合结束先发送最终快照与 {@code DEAD}，
+     * 再回调 {@link RoundListener#onRoundOver(RoundResult)} 并停表取消调度。
      */
     public void tick() {
         if (cancelled || roundOver) {
@@ -385,6 +408,7 @@ public class GameRoom {
         }
         tickCounter++;
         Phase phaseAtStart = phase;
+        boolean timeLimitReached = false;
 
         // 阶段计时推进（全部由 tick 累计毫秒推导）
         if (phase == Phase.COUNTDOWN) {
@@ -397,23 +421,20 @@ public class GameRoom {
             phaseRemainMs -= GameConfig.TICK_MS;
             if (phaseRemainMs <= 0) {
                 phaseRemainMs = 0;
-                phase = Phase.OVER;
-                roundOver = true;
-                inputQueue.clear();
-                GameScheduler s = scheduler;
-                if (s != null) {
-                    s.unregister(this);
-                }
-                // 停表并结束：不再发送 STATE / GAME_OVER（超时判定与结算留给 S-11/S-12）
-                return;
+                // 到达限时的 tick 仍完整执行本 tick 的②~⑥后再结算
+                timeLimitReached = true;
             }
         } else {
             return;
         }
 
+        List<RoundJudge.DeathEvent> deaths = List.of();
+        Optional<RoundResult> result = Optional.empty();
+
         // ① 消费输入队列；倒计时阶段（含本 tick 切入 PLAYING 的情况）一律丢弃、不缓存
         if (phaseAtStart == Phase.PLAYING) {
-            consumeInputs();
+            int playingElapsedMs = playingElapsedMs();
+            boolean leftProcessed = consumeInputs(playingElapsedMs);
             // ② 更新玩家移动（S-07）
             updateMovement();
             // ③ 水泡倒计时（S-08）：返回本 tick 到期水泡
@@ -424,10 +445,16 @@ public class GameRoom {
             for (int[] destroyedBox : explosionResult.getDestroyedBoxes()) {
                 itemManager.onBoxDestroyed(destroyedBox[0], destroyedBox[1], explosionResult.getBlastBatch());
             }
-            // ⑤ 道具拾取（S-10）：先清理旧道具，再处理本 tick 落位玩家拾取
-            updateItems();
-            // ⑥ 死亡与胜负判定（S-11）
-            evaluateRound();
+            // ④ 收尾：用当前活跃水柱清理旧道具（先于死亡与拾取）
+            itemManager.expireUnderBlasts(explosionResult.getActiveBlasts());
+            // ④后 死亡结算（S-11）：先收集本 tick 所有死亡再统一应用；早于⑤拾取
+            deaths = roundJudge.evaluateDeaths(players, explosionResult.getActiveBlasts(), playingElapsedMs);
+            // ⑤ 道具拾取（S-10）：仅仍存活且本 tick 落位的玩家
+            processLandings();
+            // ⑥ 胜负判定（S-11）：仅在本 tick 有死亡、到达限时或处理了离开事件时调用
+            if (!deaths.isEmpty() || timeLimitReached || leftProcessed) {
+                result = roundJudge.checkEnd(players, playingElapsedMs, leftPlayerIds);
+            }
         } else {
             discardInputs();
         }
@@ -435,27 +462,96 @@ public class GameRoom {
         if (cancelled) {
             return;
         }
-        // ⑦ 每 SNAPSHOT_INTERVAL_TICKS 个 tick 广播一次 STATE
-        if (tickCounter % GameConfig.SNAPSHOT_INTERVAL_TICKS == 0) {
+
+        // ⑦ 有死亡的 tick：无论是否快照点都先发一份反映死亡结果的 STATE（与正常快照点合并，不重复）
+        boolean stateBroadcast = false;
+        if (!deaths.isEmpty()) {
+            broadcastState();
+            stateBroadcast = true;
+            for (RoundJudge.DeathEvent death : deaths) {
+                listener.broadcast(new Message(MessageType.DEAD,
+                        String.valueOf(death.playerId()), String.valueOf(death.killerId())));
+            }
+        }
+
+        if (result.isPresent()) {
+            finishRound(result.get());
+            return;
+        }
+        if (timeLimitReached) {
+            // 全部玩家已离开等不产生 GAME_OVER 的情况：静默停表并取消调度
+            stopWithoutResult();
+            return;
+        }
+        // ⑦ 无死亡时保持原 40ms 快照节奏；死亡 tick 已发过快照不重复
+        if (!stateBroadcast && tickCounter % GameConfig.SNAPSHOT_INTERVAL_TICKS == 0) {
             broadcastState();
         }
     }
 
-    /** ① 消费输入队列（PLAYING 阶段；本轮仅计数，S-07/S-08 接入处理）。 */
-    private void consumeInputs() {
-        InputEvent event;
-        while ((event = inputQueue.poll()) != null) {
-            handleInput(event);
+    /** 当前 PLAYING 已进行毫秒（全部由 tick 推导：ROUND_TIME_LIMIT_MS - phaseRemainMs）。 */
+    private int playingElapsedMs() {
+        int elapsed = GameConfig.ROUND_TIME_LIMIT_MS - phaseRemainMs;
+        if (elapsed < 0) {
+            return 0;
+        }
+        return Math.min(elapsed, GameConfig.ROUND_TIME_LIMIT_MS);
+    }
+
+    /** 回合结束：停表、注销调度并回调监听器（每局一次）。 */
+    private void finishRound(RoundResult result) {
+        if (roundOver) {
+            return;
+        }
+        roundResult = result;
+        roundOver = true;
+        phase = Phase.OVER;
+        inputQueue.clear();
+        GameScheduler s = scheduler;
+        if (s != null) {
+            s.unregister(this);
+        }
+        listener.onRoundOver(result);
+    }
+
+    /** 到达限时但没有产生结算结果（如全部玩家已离开）：静默停表，不发 GAME_OVER。 */
+    private void stopWithoutResult() {
+        roundOver = true;
+        phase = Phase.OVER;
+        inputQueue.clear();
+        GameScheduler s = scheduler;
+        if (s != null) {
+            s.unregister(this);
         }
     }
 
-    /** 单个输入事件处理：S-07 移动方向栈；S-08 放泡；S-12 离开暂留空。 */
-    private void handleInput(InputEvent event) {
+    /**
+     * ① 消费输入队列（PLAYING 阶段），返回本 tick 是否处理了玩家离开事件。
+     *
+     * @param playingElapsedMs 当前 PLAYING 已进行毫秒（离开者存活时长记录使用）
+     */
+    private boolean consumeInputs(int playingElapsedMs) {
+        boolean leftProcessed = false;
+        InputEvent event;
+        while ((event = inputQueue.poll()) != null) {
+            if (handleInput(event, playingElapsedMs)) {
+                leftProcessed = true;
+            }
+        }
+        return leftProcessed;
+    }
+
+    /**
+     * 单个输入事件处理：S-07 移动方向栈；S-08 放泡；S-11 离开事件。
+     *
+     * @return 处理了玩家离开事件返回 {@code true}
+     */
+    private boolean handleInput(InputEvent event, int playingElapsedMs) {
         processedInputCount++;
         if (event instanceof InputEvent.Move move) {
             PlayerEntity player = findPlayer(move.playerId());
             if (player == null || !player.isAlive()) {
-                return;
+                return false;
             }
             if (move.down()) {
                 player.pressDirection(move.dir());
@@ -467,8 +563,19 @@ public class GameRoom {
             if (player != null) {
                 bombManager.tryPlace(player);
             }
+        } else if (event instanceof InputEvent.PlayerLeft left) {
+            PlayerEntity player = findPlayer(left.playerId());
+            if (player != null) {
+                // 离开不伪装成水柱死亡：不发 DEAD，但 alive=0 并记录离开时 PLAYING 已进行毫秒
+                leftPlayerIds.add(player.getId());
+                if (player.isAlive()) {
+                    player.setSurvivedMs(playingElapsedMs);
+                    player.markDead();
+                }
+                return true;
+            }
         }
-        // InputEvent.PlayerLeft：S-12 接入
+        return false;
     }
 
     /** 按玩家编号查找玩家；不存在返回 {@code null}。 */
@@ -564,11 +671,11 @@ public class GameRoom {
     }
 
     /**
-     * ⑤ 道具阶段（S-10）：每个 PLAYING tick 先用当前活跃水柱清理旧道具，再对本 tick ② 阶段
-     * 落位且当前仍存活的玩家逐条处理拾取（不以 {@code isMoving} 过滤，连续移动落位后可能已开始下一步）。
+     * ⑤ 道具拾取（S-10）：对本 tick ② 阶段落位且当前仍存活的玩家逐条处理拾取
+     * （不以 {@code isMoving} 过滤，连续移动落位后可能已开始下一步）。
+     * 旧道具清理已在 ④ 收尾完成，死亡结算已在本阶段之前完成。
      */
-    private void updateItems() {
-        itemManager.expireUnderBlasts(explosionSystem.activeBlasts());
+    private void processLandings() {
         for (int[] landing : tickLandings) {
             PlayerEntity player = findPlayer(landing[0]);
             if (player == null || !player.isAlive()) {
@@ -577,11 +684,6 @@ public class GameRoom {
             itemManager.pickupAt(landing[1], landing[2], player);
         }
         tickLandings.clear();
-    }
-
-    /** ⑥ 死亡与胜负判定占位（S-11）。 */
-    private void evaluateRound() {
-        // S-11
     }
 
     /** ⑦ 组装并广播 STATE 快照（字段顺序：tick, phase, remain, map, pl, bm, bl, it）。 */
