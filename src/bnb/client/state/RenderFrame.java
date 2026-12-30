@@ -81,8 +81,9 @@ public final class RenderFrame {
      * @param cy       格行坐标
      * @param remainMs 引信剩余毫秒
      * @param power    威力
+     * @param ownerId  放置者玩家编号（0 表示未知/无主）
      */
-    public record Bomb(int id, int cx, int cy, int remainMs, int power) {
+    public record Bomb(int id, int cx, int cy, int remainMs, int power, int ownerId) {
     }
 
     /**

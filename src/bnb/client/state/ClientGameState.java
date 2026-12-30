@@ -377,7 +377,7 @@ public final class ClientGameState {
                 continue;
             }
             String[] p = item.split(",", -1);
-            if (p.length < 5) {
+            if (p.length < 6) {
                 LOGGER.warning("跳过格式非法的 bm 项：" + item);
                 continue;
             }
@@ -387,7 +387,8 @@ public final class ClientGameState {
                         Integer.parseInt(p[1].trim()),
                         Integer.parseInt(p[2].trim()),
                         Integer.parseInt(p[3].trim()),
-                        Integer.parseInt(p[4].trim())));
+                        Integer.parseInt(p[4].trim()),
+                        Integer.parseInt(p[5].trim())));
             } catch (NumberFormatException e) {
                 LOGGER.warning("跳过数字非法的 bm 项：" + item);
             }

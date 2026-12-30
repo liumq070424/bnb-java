@@ -15,14 +15,19 @@ import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
 import java.awt.geom.RoundRectangle2D;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 棋盘与 HUD 程序化绘制器（C-06）。
  *
  * <p>仅读取 {@link ClientGameState}、{@link RenderFrame} 与 {@link Effect}/日志数据，不修改状态、不访问网络。
- * 棋盘 15×40=600 宽、13×40=520 高居中；绘制顺序：背景地砖→道具→软箱→硬墙→水泡→玩家→水柱→特效→HUD。
+ * 棋盘 15×40=600 宽、13×40=520 高居中；绘制顺序：背景地砖→道具→软箱→硬墙→水泡爆炸范围预警→水泡→玩家→水柱→特效→HUD。
  */
 public final class BoardRenderer {
 
@@ -32,6 +37,14 @@ public final class BoardRenderer {
     public static final int BOARD_HEIGHT = GameConfig.MAP_ROWS * GameConfig.TILE_SIZE;
     /** 玩家绘制半径（像素）。 */
     public static final int PLAYER_RADIUS = 15;
+    /** 低时间提醒阈值：仅 PLAYING 且显示秒数 <= 30 时触发。 */
+    public static final int LOW_TIME_REMINDER_MS = 30000;
+    /** 30~6 秒阶段数字闪烁切换间隔（毫秒）。 */
+    public static final long LOW_TIME_BLINK_PERIOD_MS = 500L;
+    /** 5~1 秒阶段每次进入新整秒的数字弹跳时长（毫秒）。 */
+    public static final long FINAL_FIVE_BOUNCE_MS = 250L;
+    /** 顶部剩余时间 HUD 正常字号（已整体 +1）。 */
+    public static final int HUD_TIME_FONT_SIZE = 15;
 
     private static final Color BG_COLOR = new Color(26, 34, 48);
     private static final Color TILE_LIGHT = new Color(222, 230, 238);
@@ -42,6 +55,10 @@ public final class BoardRenderer {
     private static final Color BOX_COLOR = new Color(184, 132, 74);
     private static final Color BOX_DARK = new Color(132, 90, 46);
     private static final Color BLAST_COLOR = new Color(64, 196, 255);
+    private static final Color LOW_TIME_COLOR = new Color(255, 72, 72);
+    private static final Color NEUTRAL_BOMB_BASE = new Color(110, 128, 145);
+    private static final float BUBBLE_WHITE_MIX = 0.48f;
+    private static final float BUBBLE_FLASH_WHITE_MIX = 0.72f;
     private static final Color[] PLAYER_COLORS = {
             new Color(64, 128, 230), new Color(226, 80, 80),
             new Color(64, 180, 96), new Color(230, 190, 60)
@@ -65,6 +82,291 @@ public final class BoardRenderer {
 
     private static Font uiFont(int style, int size) {
         return new Font(UI_FONT_FAMILY, style, size);
+    }
+
+    // ==================== 颜色与低时间提醒（可单测） ====================
+
+    /**
+     * 玩家基础色（与玩家本体颜色一致）；{@code playerId <= 0} 返回中性灰蓝兜底。
+     *
+     * @param playerId 玩家编号
+     * @return 基础色
+     */
+    public static Color playerBaseColor(int playerId) {
+        if (playerId <= 0) {
+            return NEUTRAL_BOMB_BASE;
+        }
+        return PLAYER_COLORS[Math.floorMod(playerId, PLAYER_COLORS.length)];
+    }
+
+    /**
+     * 水泡填充色：主人基础色与白色混合（正常约 48%，最后 1 秒闪烁更浅约 72%）。
+     *
+     * @param ownerId 水泡主人编号（0/缺失使用中性灰蓝兜底）
+     * @param flash   是否处于最后 1 秒闪烁亮帧
+     * @return 混合后的填充色
+     */
+    public static Color bubbleFillColor(int ownerId, boolean flash) {
+        Color base = playerBaseColor(ownerId);
+        return mixWithWhite(base, flash ? BUBBLE_FLASH_WHITE_MIX : BUBBLE_WHITE_MIX);
+    }
+
+    /**
+     * 水泡描边色：主人基础色的深色。
+     *
+     * @param ownerId 水泡主人编号
+     * @return 描边色
+     */
+    public static Color bubbleOutlineColor(int ownerId) {
+        return playerBaseColor(ownerId).darker();
+    }
+
+    /**
+     * 将颜色与白色按比例混合。
+     *
+     * @param base       基础色
+     * @param whiteRatio 白色占比（0~1）
+     * @return 混合色
+     */
+    public static Color mixWithWhite(Color base, float whiteRatio) {
+        float ratio = Math.max(0f, Math.min(1f, whiteRatio));
+        int r = Math.round(base.getRed() * (1f - ratio) + 255f * ratio);
+        int g = Math.round(base.getGreen() * (1f - ratio) + 255f * ratio);
+        int b = Math.round(base.getBlue() * (1f - ratio) + 255f * ratio);
+        return new Color(Math.max(0, Math.min(255, r)), Math.max(0, Math.min(255, g)),
+                Math.max(0, Math.min(255, b)));
+    }
+
+    /** 顶部剩余时间显示阶段（仅非同步且 PLAYING 生效）。 */
+    public enum HudTimeStage {
+        /** >30 秒或非 PLAYING / 同步中 / 0 秒：白色正常字号。 */
+        NORMAL,
+        /** 显示秒数 30~6：红色低时间字号，仅数字部分闪烁。 */
+        BLINK,
+        /** 显示秒数 5~1：红色低时间字号，每进入新整秒数字一次性弹跳。 */
+        FINAL_FIVE
+    }
+
+    /**
+     * 地图格爆炸范围预警单元。
+     *
+     * @param idx     格索引（{@code cy * MAP_COLS + cx}）
+     * @param cx      格列坐标
+     * @param cy      格行坐标
+     * @param ownerId 参与该格范围的水泡主人编号（重叠时取引信最短、再取 id 最小者；0 为兜底）
+     */
+    public record BlastPreviewCell(int idx, int cx, int cy, int ownerId) {
+    }
+
+    /**
+     * 顶部剩余时间显示秒数：向上取整 {@code ceil(remainMs / 1000)}（remainMs<0 按 0）。
+     *
+     * @param frame 渲染帧（可为 null）
+     * @return 显示秒数
+     */
+    public static int displayedRemainSeconds(RenderFrame frame) {
+        if (frame == null) {
+            return 0;
+        }
+        return ceilSeconds(frame.getRemainMs());
+    }
+
+    /**
+     * 将剩余毫秒格式化为 mm:ss（秒数向上取整，保证 1~999ms 显示 00:01 而不是 00:00）。
+     *
+     * @param remainMs 剩余毫秒
+     * @return mm:ss 文本
+     */
+    public static String formatHudTime(int remainMs) {
+        int seconds = ceilSeconds(remainMs);
+        return String.format("%02d:%02d", seconds / 60, seconds % 60);
+    }
+
+    private static int ceilSeconds(int remainMs) {
+        int remain = Math.max(0, remainMs);
+        return (remain + 999) / 1000;
+    }
+
+    /**
+     * 顶部剩余时间阶段：仅非同步帧且 phase==PLAYING 时生效；网络延迟但 phase 仍 PLAYING 同样按 remainMs 判断。
+     * 显示秒数 31+ 或 0 → NORMAL；30~6 → BLINK；5~1 → FINAL_FIVE。
+     *
+     * @param frame 渲染帧（可为 null）
+     * @return 阶段
+     */
+    public static HudTimeStage hudTimeStage(RenderFrame frame) {
+        if (frame == null || frame.isSyncing() || frame.getPhase() != RenderFrame.PHASE_PLAYING) {
+            return HudTimeStage.NORMAL;
+        }
+        int seconds = displayedRemainSeconds(frame);
+        if (seconds >= 1 && seconds <= 5) {
+            return HudTimeStage.FINAL_FIVE;
+        }
+        if (seconds >= 6 && seconds <= 30) {
+            return HudTimeStage.BLINK;
+        }
+        return HudTimeStage.NORMAL;
+    }
+
+    /**
+     * 是否处于低时间提醒阶段（30~6 或 5~1）。
+     *
+     * @param frame 渲染帧
+     * @return 是否提醒
+     */
+    public static boolean isLowTimeReminder(RenderFrame frame) {
+        return hudTimeStage(frame) != HudTimeStage.NORMAL;
+    }
+
+    /**
+     * 顶部剩余时间字号：正常 15；低时间阶段固定为 16（+1，不再随时间摆动）。
+     *
+     * @param frame 渲染帧
+     * @return 字号
+     */
+    public static int hudTimeFontSize(RenderFrame frame) {
+        return hudTimeStage(frame) == HudTimeStage.NORMAL ? HUD_TIME_FONT_SIZE : HUD_TIME_FONT_SIZE + 1;
+    }
+
+    /**
+     * 顶部剩余时间基础颜色：低时间提醒阶段为红色，否则白色。
+     *
+     * @param frame 渲染帧
+     * @return 颜色
+     */
+    public static Color hudTimeColor(RenderFrame frame) {
+        return hudTimeStage(frame) == HudTimeStage.NORMAL ? Color.WHITE : LOW_TIME_COLOR;
+    }
+
+    /**
+     * 30~6 秒阶段数字闪烁不透明度：以约 500ms 间隔在 1.0（完整红色）与 0.3（明显变浅）之间切换；
+     * 其他阶段恒为 1.0（不闪烁）。
+     *
+     * @param frame 渲染帧
+     * @param nowMs 当前时间（毫秒）
+     * @return 数字不透明度 [0,1]
+     */
+    public static float digitBlinkAlpha(RenderFrame frame, long nowMs) {
+        if (hudTimeStage(frame) != HudTimeStage.BLINK) {
+            return 1f;
+        }
+        long phase = Math.floorMod(nowMs / LOW_TIME_BLINK_PERIOD_MS, 2L);
+        return phase == 0L ? 1f : 0.3f;
+    }
+
+    /**
+     * 5~1 秒阶段数字弹跳缩放：每进入新整秒后 250ms 内从 1.0 放大到约 1.2 再回到 1.0；其余时间恒为 1.0。
+     * 通过 remainMs 推算进入当前显示秒数后的经过时间（显示秒数 = ceil(remainMs/1000)）。
+     *
+     * @param frame 渲染帧
+     * @return 数字缩放比例
+     */
+    public static float digitBounceScale(RenderFrame frame) {
+        if (hudTimeStage(frame) != HudTimeStage.FINAL_FIVE) {
+            return 1f;
+        }
+        int seconds = displayedRemainSeconds(frame);
+        long elapsedMs = seconds * 1000L - frame.getRemainMs();
+        if (elapsedMs <= 0L) {
+            return 1f;
+        }
+        if (elapsedMs >= FINAL_FIVE_BOUNCE_MS) {
+            return 1f;
+        }
+        double progress = elapsedMs / (double) FINAL_FIVE_BOUNCE_MS;
+        return 1f + 0.2f * (float) Math.sin(Math.PI * progress);
+    }
+
+    private static Color withAlpha(Color c, float alpha) {
+        int a = (int) Math.round(255 * Math.max(0f, Math.min(1f, alpha)));
+        return new Color(c.getRed(), c.getGreen(), c.getBlue(), a);
+    }
+
+    // ==================== 爆炸范围预警（可单测） ====================
+
+    /**
+     * 计算单个水泡的爆炸范围预警格：包含中心格；四向最远延伸 power 格；遇硬墙停止（不画墙）；
+     * 遇软箱包含该格后停止；越界停止。只读当前地图字符串，不修改任何状态。
+     *
+     * @param cx      水泡所在格列
+     * @param cy      水泡所在格行
+     * @param power   水泡威力（<=0 时仅中心格）
+     * @param ownerId 水泡主人编号
+     * @param map     当前地图编码（可为 null/空，缺省按空地处理）
+     * @return 预警格列表（中心格在前）
+     */
+    public static List<BlastPreviewCell> bombPreviewCells(int cx, int cy, int power, int ownerId, String map) {
+        List<BlastPreviewCell> cells = new ArrayList<>();
+        if (cx < 0 || cx >= GameConfig.MAP_COLS || cy < 0 || cy >= GameConfig.MAP_ROWS) {
+            return cells;
+        }
+        cells.add(new BlastPreviewCell(cy * GameConfig.MAP_COLS + cx, cx, cy, ownerId));
+        int[][] dirs = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+        for (int[] dir : dirs) {
+            for (int step = 1; step <= power; step++) {
+                int nx = cx + dir[0] * step;
+                int ny = cy + dir[1] * step;
+                if (nx < 0 || nx >= GameConfig.MAP_COLS || ny < 0 || ny >= GameConfig.MAP_ROWS) {
+                    break;
+                }
+                int idx = ny * GameConfig.MAP_COLS + nx;
+                char tile = map != null && idx < map.length() ? map.charAt(idx) : '0';
+                if (tile == '1') {
+                    break;
+                }
+                cells.add(new BlastPreviewCell(idx, nx, ny, ownerId));
+                if (tile == '2') {
+                    break;
+                }
+            }
+        }
+        return cells;
+    }
+
+    /**
+     * 计算所有活跃水泡的爆炸范围预警（按当前地图 read-only 计算并叠加）。
+     * 同一格被多个水泡范围覆盖时只保留一条：按引信剩余时间最短、再按水泡 id 最小者的主人色。
+     *
+     * @param frame 渲染帧（可为 null）
+     * @return 去重后按格索引升序排列的预警格
+     */
+    public static List<BlastPreviewCell> computeBlastPreview(RenderFrame frame) {
+        if (frame == null || frame.getBombs().isEmpty()) {
+            return List.of();
+        }
+        String map = frame.getMap();
+        Map<Integer, BlastPreviewCell> chosenCell = new HashMap<>();
+        Map<Integer, Integer> chosenRemain = new HashMap<>();
+        Map<Integer, Integer> chosenBombId = new HashMap<>();
+        for (RenderFrame.Bomb bomb : frame.getBombs()) {
+            for (BlastPreviewCell cell : bombPreviewCells(bomb.cx(), bomb.cy(), bomb.power(),
+                    bomb.ownerId(), map)) {
+                Integer key = cell.idx();
+                Integer prevRemain = chosenRemain.get(key);
+                Integer prevId = chosenBombId.get(key);
+                boolean better = prevRemain == null
+                        || bomb.remainMs() < prevRemain
+                        || (bomb.remainMs() == prevRemain && bomb.id() < prevId);
+                if (better) {
+                    chosenCell.put(key, cell);
+                    chosenRemain.put(key, bomb.remainMs());
+                    chosenBombId.put(key, bomb.id());
+                }
+            }
+        }
+        List<BlastPreviewCell> result = new ArrayList<>(chosenCell.values());
+        result.sort(Comparator.comparingInt(BlastPreviewCell::idx));
+        return result;
+    }
+
+    /** 爆炸范围预警线条主色：复用对应水泡主人的浅色（ownerId=0 中性灰蓝兜底）。 */
+    public static Color blastPreviewColor(int ownerId) {
+        return bubbleFillColor(ownerId, false);
+    }
+
+    /** 爆炸范围预警线条深色细描边：与主色同色系的深色，保证在浅色地砖上可辨认。 */
+    public static Color blastPreviewOutlineColor(int ownerId) {
+        return bubbleOutlineColor(ownerId);
     }
 
     /**
@@ -104,6 +406,7 @@ public final class BoardRenderer {
             }
             drawTerrain(g2, boardX, boardY, map);
             if (!syncing) {
+                drawBlastPreview(g2, boardX, boardY, frame);
                 drawBombs(g2, boardX, boardY, frame);
                 drawPlayers(g2, boardX, boardY, frame, state);
                 drawBlasts(g2, boardX, boardY, frame);
@@ -145,7 +448,7 @@ public final class BoardRenderer {
             g2.setColor(Color.WHITE);
             g2.setStroke(new BasicStroke(2f));
             g2.drawOval(cx - r, cy - r, r * 2, r * 2);
-            g2.setFont(uiFont(Font.BOLD, 13));
+            g2.setFont(uiFont(Font.BOLD, 14));
             String code = String.valueOf(item.type().getCode());
             int tw = g2.getFontMetrics().stringWidth(code);
             int th = g2.getFontMetrics().getAscent();
@@ -183,6 +486,27 @@ public final class BoardRenderer {
         }
     }
 
+    /** 绘制所有活跃水泡的爆炸范围预警（仅轮廓线，不填充；位于地形之后、水泡与玩家之前）。 */
+    private void drawBlastPreview(Graphics2D g2, int boardX, int boardY, RenderFrame frame) {
+        List<BlastPreviewCell> cells = computeBlastPreview(frame);
+        if (cells.isEmpty()) {
+            return;
+        }
+        int tile = GameConfig.TILE_SIZE;
+        for (BlastPreviewCell cell : cells) {
+            double x = boardX + cell.cx() * tile + 4;
+            double y = boardY + cell.cy() * tile + 4;
+            RoundRectangle2D shape = new RoundRectangle2D.Double(x, y, tile - 8.0, tile - 8.0, 8, 8);
+            // 先画同色系深色细描边保证浅色地砖上的对比度，再画水泡主人浅色主线
+            g2.setStroke(new BasicStroke(3.6f));
+            g2.setColor(blastPreviewOutlineColor(cell.ownerId()));
+            g2.draw(shape);
+            g2.setStroke(new BasicStroke(1.8f));
+            g2.setColor(blastPreviewColor(cell.ownerId()));
+            g2.draw(shape);
+        }
+    }
+
     private void drawBombs(Graphics2D g2, int boardX, int boardY, RenderFrame frame) {
         int tile = GameConfig.TILE_SIZE;
         for (RenderFrame.Bomb bomb : frame.getBombs()) {
@@ -191,9 +515,10 @@ public final class BoardRenderer {
             boolean blinking = bomb.remainMs() < 1000;
             boolean flash = blinking && ((bomb.remainMs() / 120) % 2 == 0);
             int r = flash ? 17 : 15;
-            g2.setColor(flash ? new Color(170, 220, 255, 220) : new Color(64, 140, 230, 200));
+            Color fill = bubbleFillColor(bomb.ownerId(), flash);
+            g2.setColor(new Color(fill.getRed(), fill.getGreen(), fill.getBlue(), flash ? 235 : 215));
             g2.fillOval(cx - r, cy - r, r * 2, r * 2);
-            g2.setColor(new Color(30, 80, 160));
+            g2.setColor(bubbleOutlineColor(bomb.ownerId()));
             g2.setStroke(new BasicStroke(2f));
             g2.drawOval(cx - r, cy - r, r * 2, r * 2);
             g2.setColor(new Color(255, 255, 255, 180));
@@ -207,6 +532,7 @@ public final class BoardRenderer {
             double py = boardY + (p.fy() / 1000.0 + 0.5) * GameConfig.TILE_SIZE;
             int r = PLAYER_RADIUS;
             Color base = PLAYER_COLORS[Math.floorMod(p.id(), PLAYER_COLORS.length)];
+            // 注：玩家本体颜色保持既有映射不变（id % 4）；水泡颜色通过 playerBaseColor 使用同一映射。
             if (p.alive()) {
                 g2.setColor(base);
                 g2.fillOval((int) Math.round(px - r), (int) Math.round(py - r), r * 2, r * 2);
@@ -315,21 +641,40 @@ public final class BoardRenderer {
     private void drawHud(Graphics2D g2, int boardX, int boardY, RenderFrame frame, ClientGameState state,
                          List<ClientGameState.EventLog> logs, int width, int height, long nowMs) {
         boolean syncing = frame == null || frame.isSyncing();
-        g2.setFont(uiFont(Font.PLAIN, 14));
+        HudTimeStage timeStage = hudTimeStage(frame);
 
-        // 顶部左侧：剩余时间 mm:ss
-        g2.setColor(Color.WHITE);
-        String timeText;
-        if (syncing) {
-            timeText = "剩余时间 --:--";
+        // 顶部左侧：剩余时间 mm:ss（秒数向上取整；30~6 秒仅数字闪烁，5~1 秒新整秒数字弹跳一次）
+        g2.setFont(uiFont(timeStage == HudTimeStage.NORMAL ? Font.PLAIN : Font.BOLD, hudTimeFontSize(frame)));
+        Color timeColor = hudTimeColor(frame);
+        String labelText = "剩余时间 ";
+        String digitsText = syncing ? "--:--" : formatHudTime(frame.getRemainMs());
+        int timeX = 12;
+        int timeBaseline = 22;
+        g2.setColor(timeColor);
+        g2.drawString(labelText, timeX, timeBaseline);
+        int digitsX = timeX + g2.getFontMetrics().stringWidth(labelText);
+        if (timeStage == HudTimeStage.BLINK) {
+            g2.setColor(withAlpha(timeColor, digitBlinkAlpha(frame, nowMs)));
+            g2.drawString(digitsText, digitsX, timeBaseline);
+        } else if (timeStage == HudTimeStage.FINAL_FIVE) {
+            float scale = digitBounceScale(frame);
+            if (Math.abs(scale - 1f) > 0.001f) {
+                int digitsWidth = g2.getFontMetrics().stringWidth(digitsText);
+                int ascent = g2.getFontMetrics().getAscent();
+                AffineTransform old = g2.getTransform();
+                g2.translate(digitsX + digitsWidth / 2.0, timeBaseline - ascent / 2.0);
+                g2.scale(scale, scale);
+                g2.drawString(digitsText, -digitsWidth / 2, ascent / 2);
+                g2.setTransform(old);
+            } else {
+                g2.drawString(digitsText, digitsX, timeBaseline);
+            }
         } else {
-            int remain = Math.max(0, frame.getRemainMs());
-            int totalSeconds = remain / 1000;
-            timeText = String.format("剩余时间 %02d:%02d", totalSeconds / 60, totalSeconds % 60);
+            g2.drawString(digitsText, digitsX, timeBaseline);
         }
-        g2.drawString(timeText, 12, 20);
 
         // 顶部右侧：同步/网络状态
+        g2.setFont(uiFont(Font.PLAIN, 15));
         String netText;
         if (syncing) {
             netText = "正在同步…";
@@ -340,14 +685,14 @@ public final class BoardRenderer {
         }
         int netWidth = g2.getFontMetrics().stringWidth(netText);
         g2.setColor(frame != null && frame.isNetworkDelay() ? new Color(255, 190, 80) : new Color(200, 230, 200));
-        g2.drawString(netText, Math.max(12, width - netWidth - 12), 20);
+        g2.drawString(netText, Math.max(12, width - netWidth - 12), 22);
 
         // 底部玩家信息（昵称 · 状态 · 属性）
-        g2.setFont(uiFont(Font.PLAIN, 12));
+        g2.setFont(uiFont(Font.PLAIN, 13));
         if (!syncing) {
             List<RenderFrame.Player> players = frame.getPlayers();
-            int lineHeight = 14;
-            int baseY = height - 24 - Math.max(0, players.size() - 1) * lineHeight;
+            int lineHeight = 16;
+            int baseY = height - 32 - Math.max(0, players.size() - 1) * lineHeight;
             for (int i = 0; i < players.size(); i++) {
                 RenderFrame.Player p = players.get(i);
                 String name = state.getName(p.id()) + (p.id() == state.getSelfId() ? " (你)" : "");
@@ -360,7 +705,7 @@ public final class BoardRenderer {
         }
 
         // 最底部常驻操作说明
-        g2.setFont(uiFont(Font.PLAIN, 13));
+        g2.setFont(uiFont(Font.PLAIN, 14));
         String hint = "方向键/WASD 移动，空格/J 放水泡";
         int hintWidth = g2.getFontMetrics().stringWidth(hint);
         g2.setColor(new Color(220, 228, 238));
@@ -368,8 +713,8 @@ public final class BoardRenderer {
 
         // 事件日志（HUD 角落，数秒后淡出）
         if (logs != null && !logs.isEmpty()) {
-            g2.setFont(uiFont(Font.PLAIN, 13));
-            int y = 44;
+            g2.setFont(uiFont(Font.PLAIN, 14));
+            int y = 46;
             for (int i = logs.size() - 1; i >= Math.max(0, logs.size() - 5); i--) {
                 ClientGameState.EventLog log = logs.get(i);
                 float alpha = log.getAlpha(nowMs);
@@ -381,27 +726,27 @@ public final class BoardRenderer {
                 g2.setColor(new Color(255, 244, 200));
                 g2.drawString(log.getText(), 12, y);
                 g2.setComposite(old);
-                y += 16;
+                y += 18;
             }
         }
 
         // 中央提示：倒计时 3/2/1、“开始！”约 500ms、同步中/phase=2
         if (syncing || frame.getPhase() == RenderFrame.PHASE_OVER) {
-            drawCenterText(g2, "正在同步…", boardX, boardY, width, height, 30, new Color(230, 236, 244, 210));
+            drawCenterText(g2, "正在同步…", boardX, boardY, width, height, 31, new Color(230, 236, 244, 210));
         } else if (frame.getPhase() == RenderFrame.PHASE_COUNTDOWN) {
             if (frame.getPlayStartedAtMs() >= 0 && nowMs - frame.getPlayStartedAtMs() <= 500) {
-                drawCenterText(g2, "开始！", boardX, boardY, width, height, 44, new Color(255, 240, 160));
+                drawCenterText(g2, "开始！", boardX, boardY, width, height, 45, new Color(255, 240, 160));
             } else {
                 int sec = (int) Math.ceil(Math.max(0, frame.getRemainMs()) / 1000.0);
                 if (sec < 1) {
                     sec = 1;
                 }
-                drawCenterText(g2, String.valueOf(sec), boardX, boardY, width, height, 72, Color.WHITE);
+                drawCenterText(g2, String.valueOf(sec), boardX, boardY, width, height, 73, Color.WHITE);
             }
         } else if (frame.getPhase() == RenderFrame.PHASE_PLAYING) {
             if (frame.getPlayStartedAtMs() >= 0 && nowMs - frame.getPlayStartedAtMs() >= 0
                     && nowMs - frame.getPlayStartedAtMs() <= 500) {
-                drawCenterText(g2, "开始！", boardX, boardY, width, height, 44, new Color(255, 240, 160));
+                drawCenterText(g2, "开始！", boardX, boardY, width, height, 45, new Color(255, 240, 160));
             }
         }
     }

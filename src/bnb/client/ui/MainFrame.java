@@ -55,6 +55,11 @@ import java.util.logging.Logger;
  */
 public class MainFrame implements ClientListener {
 
+    /** 字号整体放大后主窗口最小尺寸（宽）。 */
+    public static final int MIN_WINDOW_WIDTH = 840;
+    /** 字号整体放大后主窗口最小尺寸（高）。 */
+    public static final int MIN_WINDOW_HEIGHT = 640;
+
     private static final Logger LOGGER = Logger.getLogger(MainFrame.class.getName());
 
     /** 五个界面标识（CardLayout 名称即枚举名）。 */
@@ -92,6 +97,7 @@ public class MainFrame implements ClientListener {
     private final InputState inputState;
     private final GamePanel gamePanel;
     private final ResultPanel resultPanel;
+    private final GameBeepController beepController;
 
     /** 当前界面（启动前为 null）。 */
     private Screen currentScreen;
@@ -168,6 +174,22 @@ public class MainFrame implements ClientListener {
      * @param windowed    true 创建 JFrame；false 仅创建 CardLayout 容器与面板（测试/headless 用）
      */
     public MainFrame(GameClient gameClient, String defaultHost, int defaultPort, boolean windowed) {
+        this(gameClient, defaultHost, defaultPort, windowed, new SynthBeepSink());
+    }
+
+    /**
+     * 创建主界面（可注入提示音播放器；测试注入记录桩避免打开真实音频设备）。
+     *
+     * @param gameClient  网络层客户端（不能为 null）
+     * @param defaultHost 登录界面默认 host
+     * @param defaultPort 登录界面默认 port
+     * @param windowed    true 创建 JFrame；false 仅创建 CardLayout 容器与面板（测试/headless 用）
+     * @param beepSink    最后 5 秒提示音播放器（null 时使用 {@link SynthBeepSink}）
+     */
+    public MainFrame(GameClient gameClient, String defaultHost, int defaultPort, boolean windowed,
+                     BeepSink beepSink) {
+        UiFonts.install();
+        this.beepController = new GameBeepController(beepSink == null ? new SynthBeepSink() : beepSink);
         this.gameClient = Objects.requireNonNull(gameClient, "gameClient");
         this.cardLayout = new CardLayout();
         this.cardPanel = new JPanel(cardLayout);
@@ -192,8 +214,8 @@ public class MainFrame implements ClientListener {
         if (createFrame) {
             JFrame f = new JFrame("泡泡堂");
             f.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
-            f.setMinimumSize(new Dimension(800, 600));
-            f.setSize(960, 720);
+            f.setMinimumSize(new Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT));
+            f.setSize(1000, 760);
             f.setLocationRelativeTo(null);
             f.setContentPane(cardPanel);
             f.addWindowListener(new WindowAdapter() {
@@ -239,6 +261,7 @@ public class MainFrame implements ClientListener {
     public void shutdown() {
         gameState.stop();
         inputState.setActive(false);
+        beepController.stop();
         resultPanel.onLeave();
         lobbyPanel.onLeave();
         loginPanel.cancelPending();
@@ -350,6 +373,11 @@ public class MainFrame implements ClientListener {
 
     public InputState getInputState() {
         return inputState;
+    }
+
+    /** 返回最后 5 秒提示音控制器（测试观测）。 */
+    public GameBeepController getBeepController() {
+        return beepController;
     }
 
     /** 网络层当前是否已连接（供 LoginPanel 判断是否直接发送 LOGIN）。 */
@@ -638,6 +666,8 @@ public class MainFrame implements ClientListener {
         }
         gameState.onMessage(msg);
         inputState.onSnapshot();
+        // 提示音判断与绘制分离：只根据最新快照的显示秒数变化触发（同一秒去重由控制器负责）
+        beepController.onFrame(gameState.getLatestSnapshot());
     }
 
     private void handleGameStart(Message msg) {
@@ -657,6 +687,7 @@ public class MainFrame implements ClientListener {
         gameState.setSelfId(playerId);
         gameState.setIdToName(idToName);
         gameState.onMessage(msg); // GAME_START：清零全部缓冲/特效/日志/计时状态并停表
+        beepController.resetForGame();
         switchTo(Screen.GAME);
         inputState.reset();
         inputState.setActive(true);
@@ -682,6 +713,7 @@ public class MainFrame implements ClientListener {
         backToRoomSent = false;
         gameState.onMessage(msg); // GAME_OVER：先停止渲染 Timer 并保留最后状态
         inputState.setActive(false);
+        beepController.stop();
         // 将结果数据与当前 playerId/idToName 一并交给 ResultPanel，再切到 RESULT
         resultPanel.setResult(gameOverReason, winnerId, stats, playerId, idToName);
         switchTo(Screen.RESULT);
@@ -812,6 +844,7 @@ public class MainFrame implements ClientListener {
         if (currentScreen == Screen.GAME && screen != Screen.GAME) {
             gameState.stop();
             inputState.setActive(false);
+            beepController.stop();
         }
         if (currentScreen == Screen.RESULT && screen != Screen.RESULT) {
             resultPanel.onLeave();
@@ -870,6 +903,7 @@ public class MainFrame implements ClientListener {
 
     /** 清空全部会话状态（断线/KICKED/退出登录回登录界面时调用）。 */
     private void clearAllSessionState() {
+        beepController.stop();
         playerId = 0;
         playerName = "";
         clearRoomState();

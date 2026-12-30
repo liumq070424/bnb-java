@@ -70,6 +70,8 @@ public class RoomPanel extends ClientPanel {
         chatArea.setEditable(false);
         chatArea.setLineWrap(true);
         chatArea.setWrapStyleWord(true);
+        // 字号 +1 后增加聊天区内边距，保证多行聊天行距与可读性
+        chatArea.setMargin(new java.awt.Insets(6, 8, 6, 8));
         center.add(new JScrollPane(chatArea), BorderLayout.CENTER);
         add(center, BorderLayout.CENTER);
 

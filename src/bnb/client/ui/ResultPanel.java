@@ -30,10 +30,13 @@ import java.util.logging.Logger;
  * <p>不注册 {@link bnb.client.net.ClientListener}；结果数据由 {@link MainFrame} 在收到 GAME_OVER 后
  * 通过 {@link #setResult(String, int, String, int, Map)} 传入。展示：
  * <ul>
- *   <li>标题：winner==自己 →“胜利！”；winner==0→“平局”；否则“[昵称] 获胜”（缺失“玩家#id”）；</li>
+ *   <li>标题：winner!=0 时自己获胜“胜利！”、他人获胜“[昵称] 获胜”（缺失“玩家#id”）；
+ *       winner==0 时 ALL_DEAD 为“平局”，TIMEOUT 按自己 alive 区分（阵亡“失败”、存活“平局”），
+ *       stats 无自己或未知原因兜底“平局”；</li>
  *   <li>副标题：{@code LAST_SURVIVOR→最后存活}、{@code TIMEOUT→时间耗尽}、{@code ALL_DEAD→同归于尽}、
  *       {@code OPPONENTS_LEFT→对手全部离开}，未知原因原样显示；</li>
- *   <li>统计表按 stats 原始顺序显示昵称（本人标“(你)”并高亮）、击杀数、存活时长（1 位小数 + “ 秒”）、存活/阵亡；</li>
+ *   <li>统计表 5 列，按 stats 原始顺序显示昵称（本人标“(你)”并高亮）、击杀数、存活时长（1 位小数 + “ 秒”）、
+ *       存活状态（存活/阵亡）、赛果（胜利/失败/平局）；</li>
  *   <li>进入界面启动 15 秒返回倒计时（可注入短时间测试），每秒更新状态文字；到 0 时若尚未发送则自动发送
  *       {@code BACK_TO_ROOM} 并禁用按钮；已点击返回不会自动重复发送；</li>
  *   <li>“返回房间”发送 {@code BACK_TO_ROOM} 并禁用；“离开房间”发送 {@code LEAVE_ROOM} 并禁用、停止倒计时。</li>
@@ -66,7 +69,7 @@ public class ResultPanel extends ClientPanel {
     private final JButton backButton = new JButton("返回房间");
     private final JButton leaveButton = new JButton("离开房间");
     private final DefaultTableModel tableModel = new DefaultTableModel(
-            new Object[]{"昵称", "击杀数", "存活时长", "结果"}, 0) {
+            new Object[]{"昵称", "击杀数", "存活时长", "存活状态", "赛果"}, 0) {
         @Override
         public boolean isCellEditable(int row, int column) {
             return false;
@@ -102,14 +105,19 @@ public class ResultPanel extends ClientPanel {
         this.mainFrame = mainFrame;
 
         JPanel top = new JPanel(new GridLayout(2, 1));
-        titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 28f));
+        titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 29f));
         top.add(titleLabel);
         top.add(subtitleLabel);
         add(top, BorderLayout.NORTH);
 
-        statsTable.setRowHeight(24);
+        statsTable.setRowHeight(28);
         statsTable.setFillsViewportHeight(true);
         statsTable.setDefaultRenderer(Object.class, new SelfHighlightRenderer());
+        statsTable.getColumnModel().getColumn(0).setPreferredWidth(220);
+        statsTable.getColumnModel().getColumn(1).setPreferredWidth(80);
+        statsTable.getColumnModel().getColumn(2).setPreferredWidth(120);
+        statsTable.getColumnModel().getColumn(3).setPreferredWidth(100);
+        statsTable.getColumnModel().getColumn(4).setPreferredWidth(80);
         add(new JScrollPane(statsTable), BorderLayout.CENTER);
 
         JPanel bottom = new JPanel(new BorderLayout(4, 4));
@@ -147,9 +155,23 @@ public class ResultPanel extends ClientPanel {
         this.selfId = selfId;
         this.idToName = idToName == null ? new LinkedHashMap<>() : new LinkedHashMap<>(idToName);
 
+        rows = parseStats(this.statsRaw);
+        StatRow selfStat = null;
+        for (StatRow row : rows) {
+            if (row.id() == selfId) {
+                selfStat = row;
+                break;
+            }
+        }
+
         String winnerName = nameOf(winnerId);
         if (winnerId == 0) {
-            titleLabel.setText("平局");
+            // TIMEOUT 且多人存活由服务端判 winner=0；客户端按自己是否存活区分“失败/平局”
+            if ("TIMEOUT".equals(this.reason) && selfStat != null && !selfStat.alive()) {
+                titleLabel.setText("失败");
+            } else {
+                titleLabel.setText("平局");
+            }
         } else if (selfId != 0 && winnerId == selfId) {
             titleLabel.setText("胜利！");
         } else {
@@ -157,7 +179,6 @@ public class ResultPanel extends ClientPanel {
         }
         subtitleLabel.setText(reasonText(this.reason));
 
-        rows = parseStats(this.statsRaw);
         tableModel.setRowCount(0);
         selfRowIndex = -1;
         for (int i = 0; i < rows.size(); i++) {
@@ -168,7 +189,8 @@ public class ResultPanel extends ClientPanel {
                 name = name + " (你)";
             }
             String survived = String.format(Locale.ROOT, "%.1f 秒", row.survivedMs() / 1000.0);
-            tableModel.addRow(new Object[]{name, row.kills(), survived, row.alive() ? "存活" : "阵亡"});
+            tableModel.addRow(new Object[]{name, row.kills(), survived,
+                    row.alive() ? "存活" : "阵亡", outcomeText(this.reason, winnerId, row)});
         }
         statsTable.repaint();
     }
@@ -341,6 +363,31 @@ public class ResultPanel extends ClientPanel {
             }
         }
         return result;
+    }
+
+    /**
+     * 计算统计表“赛果”列文本：winner!=0 时胜者“胜利”、其余“失败”；winner==0 且 ALL_DEAD 全部“平局”；
+     * winner==0 且 TIMEOUT 时存活者“平局”、阵亡者“失败”；其他 winner==0 情况兜底“平局”。
+     *
+     * @param reason   结束原因
+     * @param winnerId 胜者编号（0 表示无唯一胜者）
+     * @param row      统计行
+     * @return 赛果文本
+     */
+    public static String outcomeText(String reason, int winnerId, StatRow row) {
+        if (row == null) {
+            return "";
+        }
+        if (winnerId != 0) {
+            return row.id() == winnerId ? "胜利" : "失败";
+        }
+        if ("ALL_DEAD".equals(reason)) {
+            return "平局";
+        }
+        if ("TIMEOUT".equals(reason)) {
+            return row.alive() ? "平局" : "失败";
+        }
+        return "平局";
     }
 
     /** 结束原因到中文副标题的映射；未知原因原样返回。 */

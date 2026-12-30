@@ -66,7 +66,7 @@ public final class MessageTest {
                 new Message(MessageType.CHAT, "2", "李四", "大家好"),
                 new Message(MessageType.GAME_START, "3000", "180000"),
                 new Message(MessageType.STATE, "12", "1", "179760", "0102010002",
-                        "1,1500,1000,R,1,1,1,1,0;2,13000,1000,L,1,2,1,1,1", "1,3,1,2860,1", "0,380;16,400", "5,3,S"),
+                        "1,1500,1000,R,1,1,1,1,0;2,13000,1000,L,1,2,1,1,1", "1,3,1,2860,1,1", "0,380;16,400", "5,3,S"),
                 new Message(MessageType.DEAD, "2", "1"),
                 new Message(MessageType.GAME_OVER, "LAST_SURVIVOR", "1", "1,2,120500,1;2,0,118300,0"),
                 new Message(MessageType.ERROR, "412", "JOIN", "房间已满"),

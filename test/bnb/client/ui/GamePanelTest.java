@@ -38,6 +38,7 @@ public final class GamePanelTest {
     public static void main(String[] args) {
         try {
             testHeadlessPaintVariousFrames();
+            testLowTimePaintAndVariousSizes();
             testKeyAndFocusListeners();
         } catch (Throwable t) {
             failed++;
@@ -76,14 +77,14 @@ public final class GamePanelTest {
         String map = mapWithBoxes();
         state.onMessage(stateMsg(1, 0, 3000, map,
                 "1,1000,1000,D,1,1,1,1,0;2,3000,1000,D,1,1,1,1,0;3,1000,3000,D,1,1,1,1,0",
-                "1,5,5,3000,1", "", "6,6,P"), 1000);
+                "1,5,5,3000,1,1", "", "6,6,P"), 1000);
         BufferedImage img2 = edt(() -> paint(panel, 800, 600));
         check("倒计时绘制成功", img2 != null, "");
 
         // 3. PLAYING：玩家（含阵亡/越界坐标）、炸弹、水柱、道具、特效与日志
         state.onMessage(stateMsg(2, 1, 179960, mapWithChanges(),
                 "1,2000,1000,R,1,2,1,1,0;2,3000,1000,D,0,1,1,1,1;3,999999,-5000,D,1,1,1,1,2",
-                "1,5,5,2980,2;2,7,7,100,1", "16,400;17,380", "6,6,P;7,7,B;8,8,S"), 1040);
+                "1,5,5,2980,2,1;2,7,7,100,1,2", "16,400;17,380", "6,6,P;7,7,B;8,8,S"), 1040);
         clock.set(1100L);
         BufferedImage img3 = edt(() -> paint(panel, 800, 600));
         check("PLAYING 全元素绘制成功", img3 != null, "");
@@ -105,6 +106,85 @@ public final class GamePanelTest {
         BufferedImage img6 = edt(() -> paint(panel, 100, 80));
         check("小尺寸空状态绘制成功", img6 != null, "");
         assertEquals("绘制不修改快照数量", 0, state.getSnapshotCount());
+    }
+
+    /** 不同字号（UI 字体 +1 初始化后）、爆炸范围预警与阶段化剩余时间提醒下 headless 绘制不崩溃，HUD 颜色符合阶段。 */
+    private static void testLowTimePaintAndVariousSizes() {
+        edtRun(UiFonts::install);
+        AtomicLong clock = new AtomicLong(2000L);
+        ClientGameState state = new ClientGameState(clock::get);
+        state.setSelfId(1);
+        state.setIdToName(Map.of(1, "很长的玩家昵称一二三四", 2, "bob", 3, "carol", 4, "dave"));
+        InputState input = new InputState(state, msg -> {
+        });
+        GamePanel panel = edt(() -> new GamePanel(state, input));
+        state.onMessage(new Message(MessageType.GAME_START, "3000", "180000"), 1000);
+        String pl = "1,1000,1000,D,1,2,3,4,5;2,3000,1000,D,1,1,1,1,1;3,1000,3000,D,1,1,1,1,2;4,13000,11000,D,1,1,1,1,0";
+        String bm = "1,3,3,2960,2,1;2,5,5,1000,1,2;3,7,7,600,1,3;4,9,9,200,1,4";
+
+        // >30 秒：白色正常字号，无红色提醒；同时绘制多个水泡的爆炸范围预警不崩溃
+        clock.set(2000L);
+        state.onMessage(stateMsg(1, 1, 31000, mapWithBoxes(), pl, bm, "", "6,6,P"), 1500);
+        BufferedImage normal = edt(() -> paint(panel, 840, 640));
+        check(">30 秒正常绘制（含预警）成功", normal != null && normal.getWidth() == 840, "");
+        check(">30 秒顶部时间无红色提醒像素", !hasRedPixel(normal), "");
+        check("预警绘制了深/浅轮廓像素（非纯背景）", hasPreviewOutlinePixel(normal, 840, 640), "");
+
+        // 30 秒边界进入 BLINK：now=2000 为完整红色；now=2500 数字变浅但标签仍红色
+        state.onMessage(stateMsg(2, 1, 30000, mapWithBoxes(), pl, bm, "", "6,6,P"), 1500);
+        clock.set(2000L);
+        BufferedImage blinkFull = edt(() -> paint(panel, 840, 640));
+        check("30 秒 BLINK 完整红色绘制成功", blinkFull != null && hasRedPixel(blinkFull), "");
+        clock.set(2500L);
+        BufferedImage blinkDim = edt(() -> paint(panel, 840, 640));
+        check("30 秒 BLINK 数字变浅绘制成功", blinkDim != null && hasRedPixel(blinkDim), "");
+        check("BLINK 完整与变浅画面有差异", !java.util.Arrays.equals(
+                blinkFull.getRGB(0, 0, 220, 40, null, 0, 220),
+                blinkDim.getRGB(0, 0, 220, 40, null, 0, 220)), "");
+
+        // 6 秒仍为 BLINK；5 秒进入 FINAL_FIVE 弹跳（4875ms 为进入 5 秒后 125ms）
+        state.onMessage(stateMsg(3, 1, 6000, mapWithBoxes(), pl, bm, "", "6,6,P"), 2000);
+        clock.set(2200L);
+        BufferedImage blink6 = edt(() -> paint(panel, 840, 640));
+        check("6 秒 BLINK 绘制成功", blink6 != null && hasRedPixel(blink6), "");
+
+        state.onMessage(stateMsg(4, 1, 4875, mapWithBoxes(), pl, bm, "", "6,6,P"), 2100);
+        clock.set(2300L);
+        BufferedImage final5 = edt(() -> paint(panel, 840, 640));
+        check("5 秒 FINAL_FIVE 弹跳绘制成功", final5 != null && hasRedPixel(final5), "");
+
+        // 1 秒 FINAL_FIVE 弹跳、0 秒不再提醒
+        state.onMessage(stateMsg(5, 1, 875, mapWithBoxes(), pl, bm, "", "6,6,P"), 2200);
+        clock.set(2400L);
+        BufferedImage final1 = edt(() -> paint(panel, 840, 640));
+        check("1 秒 FINAL_FIVE 绘制成功", final1 != null && hasRedPixel(final1), "");
+        state.onMessage(stateMsg(6, 1, 0, mapWithBoxes(), pl, bm, "", "6,6,P"), 2300);
+        clock.set(2500L);
+        BufferedImage zero = edt(() -> paint(panel, 840, 640));
+        check("0 秒绘制成功且无红色提醒", zero != null && !hasRedPixel(zero), "");
+
+        // 不同面板尺寸（含最小窗口 840×640 与更大/更小尺寸）均不崩溃
+        int sizeTick = 10;
+        for (int[] size : new int[][]{{840, 640}, {960, 720}, {1200, 800}, {640, 480}}) {
+            clock.set(3000L);
+            state.onMessage(stateMsg(sizeTick++, 1, 15000, mapWithBoxes(), pl, bm, "16,400", "6,6,P"), 2600);
+            BufferedImage img = edt(() -> paint(panel, size[0], size[1]));
+            check("BLINK " + size[0] + "×" + size[1] + " 绘制成功", img != null, "");
+        }
+
+        // 网络延迟但仍在 PLAYING：按 remainMs 判断（5000ms 属 FINAL_FIVE，红色仍显示）
+        clock.set(4000L);
+        state.onMessage(stateMsg(20, 1, 5000, mapWithBoxes(), pl, bm, "", "6,6,P"), 2600);
+        clock.set(5000L);
+        BufferedImage delayedLow = edt(() -> paint(panel, 840, 640));
+        check("网络延迟+最后 5 秒绘制成功且红色", delayedLow != null && hasRedPixel(delayedLow), "");
+
+        // 倒计时阶段即使 remain=3000（<=30000）也不应出现红色提醒
+        state.onMessage(new Message(MessageType.GAME_START, "3000", "180000"), 5000);
+        state.onMessage(stateMsg(21, 0, 3000, mapWithBoxes(), pl, "", "", ""), 5000);
+        clock.set(5200L);
+        BufferedImage countdown = edt(() -> paint(panel, 840, 640));
+        check("倒计时阶段绘制成功且无红色提醒", countdown != null && !hasRedPixel(countdown), "");
     }
 
     /** GamePanel KeyListener 转发 keyPressed/keyReleased 到 InputState；失焦补发松开；非当前界面不发送。 */
@@ -186,6 +266,49 @@ public final class GamePanelTest {
             g2.dispose();
         }
         return image;
+    }
+
+    private static boolean hasRedPixel(BufferedImage img) {
+        int w = Math.min(img.getWidth(), 220);
+        int h = Math.min(img.getHeight(), 40);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int rgb = img.getRGB(x, y);
+                int r = (rgb >> 16) & 0xFF;
+                int g = (rgb >> 8) & 0xFF;
+                int b = rgb & 0xFF;
+                if (r > 200 && g < 120 && b < 120) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 检查棋盘某格边缘附近是否存在不属于地板背景的预警轮廓像素（深色描边或主人浅色主线）。 */
+    private static boolean hasPreviewOutlinePixel(BufferedImage img, int width, int height) {
+        int boardX = Math.max(0, (width - BoardRenderer.BOARD_WIDTH) / 2);
+        int boardY = Math.max(0, (height - BoardRenderer.BOARD_HEIGHT) / 2);
+        int tile = bnb.common.GameConfig.TILE_SIZE;
+        // 水泡1在 (3,3) power=2，检查中心格边框区域 (px+4, py+4) 附近是否有深色描边
+        int px = boardX + 3 * tile;
+        int py = boardY + 3 * tile;
+        for (int y = py + 3; y <= py + 7; y++) {
+            for (int x = px + 3; x <= px + 7; x++) {
+                if (x < 0 || y < 0 || x >= img.getWidth() || y >= img.getHeight()) {
+                    continue;
+                }
+                int rgb = img.getRGB(x, y);
+                int r = (rgb >> 16) & 0xFF;
+                int g = (rgb >> 8) & 0xFF;
+                int b = rgb & 0xFF;
+                // 地板浅色 (222,230,238)/(206,216,226) 与背景深色 (26,34,48) 之外：存在有彩色轮廓
+                if (Math.abs(r - g) > 18 || Math.abs(g - b) > 18) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static Message stateMsg(int tick, int phase, int remain, String map,

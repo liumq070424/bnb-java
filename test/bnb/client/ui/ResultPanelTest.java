@@ -11,8 +11,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /**
- * C-09 {@link ResultPanel} 测试：标题/副标题映射、stats 解析与显示顺序/存活时长格式/本人高亮与“(你)”/
- * 缺失昵称与 stats 无自己、返回按钮禁用与状态文字、离开按钮停止倒计时与禁用、自动返回倒计时（注入短时间）、
+ * C-09 {@link ResultPanel} 测试：标题/副标题映射（含 TIMEOUT 按玩家区分失败/平局、ALL_DEAD 全平局）、
+ * stats 解析与显示顺序/存活时长格式/本人高亮与“(你)”/缺失昵称与 stats 无自己、5 列统计表（存活状态+赛果）、
+ * 返回按钮禁用与状态文字、离开按钮停止倒计时与禁用、自动返回倒计时（注入短时间）、
  * 已点击返回不重复自动发送、ERROR 停止计时器。
  *
  * <p>运行方式：{@code java -cp "out;out-test" bnb.client.ui.ResultPanelTest}。
@@ -28,6 +29,7 @@ public final class ResultPanelTest {
     public static void main(String[] args) {
         try {
             testTitleSubtitleAndStatsDisplay();
+            testTimeoutPerPlayerOutcomeAndAllDeadDraw();
             testBackButtonOnceAndNoDuplicateAutoReturn();
             testAutoReturnAtZeroOnce();
             testLeaveButtonAndErrorStopCountdown();
@@ -63,11 +65,16 @@ public final class ResultPanelTest {
             assertEquals("行 0 昵称", "bob", panel.getTableValueAt(0, 0));
             assertEquals("行 0 击杀", 0, panel.getTableValueAt(0, 1));
             assertEquals("行 0 存活时长 12.3 秒", "12.3 秒", panel.getTableValueAt(0, 2));
-            assertEquals("行 0 结果阵亡", "阵亡", panel.getTableValueAt(0, 3));
+            assertEquals("行 0 存活状态阵亡", "阵亡", panel.getTableValueAt(0, 3));
+            assertEquals("行 0 赛果失败", "失败", panel.getTableValueAt(0, 4));
             assertEquals("行 1 本人标 (你)", "alice (你)", panel.getTableValueAt(1, 0));
             assertEquals("行 1 击杀", 3, panel.getTableValueAt(1, 1));
             assertEquals("行 1 存活时长 120.5 秒", "120.5 秒", panel.getTableValueAt(1, 2));
-            assertEquals("行 1 结果存活", "存活", panel.getTableValueAt(1, 3));
+            assertEquals("行 1 存活状态存活", "存活", panel.getTableValueAt(1, 3));
+            assertEquals("行 1 赛果胜利", "胜利", panel.getTableValueAt(1, 4));
+            assertEquals("统计表 5 列", 5, panel.getStatsTable().getColumnCount());
+            assertEquals("表头第4列存活状态", "存活状态", panel.getStatsTable().getColumnName(3));
+            assertEquals("表头第5列赛果", "赛果", panel.getStatsTable().getColumnName(4));
             assertEquals("本人行索引高亮", 1, panel.getSelfRowIndex());
         });
 
@@ -79,8 +86,10 @@ public final class ResultPanelTest {
             assertEquals("stats 无自己正常显示 2 行", 2, panel.getRowCount());
             assertEquals("缺失昵称显示玩家#99", "玩家#99", panel.getTableValueAt(0, 0));
             assertEquals("存活时长 1.5 秒", "1.5 秒", panel.getTableValueAt(0, 2));
-            assertEquals("存活结果", "存活", panel.getTableValueAt(0, 3));
+            assertEquals("存活状态存活", "存活", panel.getTableValueAt(0, 3));
+            assertEquals("无自己 TIMEOUT 存活者赛果平局", "平局", panel.getTableValueAt(0, 4));
             assertEquals("缺失昵称显示玩家#100", "玩家#100", panel.getTableValueAt(1, 0));
+            assertEquals("无自己 TIMEOUT 阵亡者赛果失败", "失败", panel.getTableValueAt(1, 4));
             assertEquals("无本人行", -1, panel.getSelfRowIndex());
         });
 
@@ -90,12 +99,15 @@ public final class ResultPanelTest {
             assertEquals("他人获胜标题", "[bob] 获胜", panel.getTitleText());
             assertEquals("ALL_DEAD 副标题", "同归于尽", panel.getSubtitleText());
             assertEquals("他人获胜本人仍标记", "alice (你)", panel.getTableValueAt(0, 0));
+            assertEquals("唯一胜者时失败者赛果失败", "失败", panel.getTableValueAt(0, 4));
+            assertEquals("唯一胜者时胜者赛果胜利", "胜利", panel.getTableValueAt(1, 4));
             assertEquals("本人行索引", 0, panel.getSelfRowIndex());
         });
         edtRun(() -> panel.setResult("OPPONENTS_LEFT", 9, "9,1,500,1", 7, Map.of()));
         edtRun(() -> {
             assertEquals("胜者昵称缺失 fallback", "[玩家#9] 获胜", panel.getTitleText());
             assertEquals("OPPONENTS_LEFT 副标题", "对手全部离开", panel.getSubtitleText());
+            assertEquals("OPPONENTS_LEFT 胜者赛果胜利", "胜利", panel.getTableValueAt(0, 4));
         });
         edtRun(() -> panel.setResult("UNKNOWN_REASON", 0, "", 7, Map.of()));
         edtRun(() -> {
@@ -115,6 +127,69 @@ public final class ResultPanelTest {
         assertEquals("parseStats kills/survived/alive", "2,10500,true",
                 parsed.get(0).kills() + "," + parsed.get(0).survivedMs() + "," + parsed.get(0).alive());
         check("parseStats 空串为空", ResultPanel.parseStats("").isEmpty(), "");
+        edtRun(frame::shutdown);
+    }
+
+    /** 3 人 TIMEOUT：玩家 1 阵亡、2/3 存活；1 的客户端标题“失败”，2/3 的客户端标题“平局”；赛果列分别失败/平局/平局。 */
+    private static void testTimeoutPerPlayerOutcomeAndAllDeadDraw() {
+        TestGameClient client = new TestGameClient();
+        client.connected = true;
+        MainFrame frame = edt(() -> new MainFrame(client, false));
+        ResultPanel panel = edt(frame::getResultPanel);
+        String stats = "1,0,60000,0;2,2,180000,1;3,0,180000,1";
+        Map<Integer, String> names = Map.of(1, "alice", 2, "bob", 3, "carol");
+
+        // 玩家 1 已阵亡：标题“失败”
+        edtRun(() -> panel.setResult("TIMEOUT", 0, stats, 1, names));
+        edtRun(() -> {
+            assertEquals("TIMEOUT 自己阵亡标题失败", "失败", panel.getTitleText());
+            assertEquals("TIMEOUT 副标题时间耗尽", "时间耗尽", panel.getSubtitleText());
+            assertEquals("3 行统计", 3, panel.getRowCount());
+            assertEquals("1 存活状态阵亡", "阵亡", panel.getTableValueAt(0, 3));
+            assertEquals("1 赛果失败", "失败", panel.getTableValueAt(0, 4));
+            assertEquals("2 存活状态存活", "存活", panel.getTableValueAt(1, 3));
+            assertEquals("2 赛果平局", "平局", panel.getTableValueAt(1, 4));
+            assertEquals("3 存活状态存活", "存活", panel.getTableValueAt(2, 3));
+            assertEquals("3 赛果平局", "平局", panel.getTableValueAt(2, 4));
+        });
+
+        // 玩家 2 存活到 TIMEOUT：标题“平局”，统计表赛果不变
+        edtRun(() -> panel.setResult("TIMEOUT", 0, stats, 2, names));
+        edtRun(() -> {
+            assertEquals("TIMEOUT 自己存活标题平局", "平局", panel.getTitleText());
+            assertEquals("2 玩家2 行标记 (你)", "bob (你)", panel.getTableValueAt(1, 0));
+            assertEquals("2 三行赛果仍为失败/平局/平局",
+                    "失败,平局,平局", panel.getTableValueAt(0, 4) + "," + panel.getTableValueAt(1, 4)
+                            + "," + panel.getTableValueAt(2, 4));
+        });
+
+        // 玩家 3 存活到 TIMEOUT：标题同样“平局”
+        edtRun(() -> panel.setResult("TIMEOUT", 0, stats, 3, names));
+        edtRun(() -> assertEquals("TIMEOUT 玩家3 标题平局", "平局", panel.getTitleText()));
+
+        // ALL_DEAD：winner=0 所有玩家赛果“平局”，任何客户端标题“平局”
+        String allDead = "1,1,1000,0;2,0,900,0;3,1,2000,0";
+        for (int self : new int[]{1, 2, 3}) {
+            edtRun(() -> panel.setResult("ALL_DEAD", 0, allDead, self, names));
+            edtRun(() -> {
+                assertEquals("ALL_DEAD 标题平局 self=" + self, "平局", panel.getTitleText());
+                assertEquals("ALL_DEAD 全部平局",
+                        "平局,平局,平局", panel.getTableValueAt(0, 4) + "," + panel.getTableValueAt(1, 4)
+                                + "," + panel.getTableValueAt(2, 4));
+                assertEquals("ALL_DEAD 存活状态保留",
+                        "阵亡,阵亡,阵亡", panel.getTableValueAt(0, 3) + "," + panel.getTableValueAt(1, 3)
+                                + "," + panel.getTableValueAt(2, 3));
+            });
+        }
+
+        // 唯一胜者时赛果列：胜者胜利，其余失败（含 winner 为他人）
+        edtRun(() -> panel.setResult("LAST_SURVIVOR", 2, "1,0,1000,0;2,1,5000,1;3,0,2000,0", 1, names));
+        edtRun(() -> {
+            assertEquals("LAST_SURVIVOR 他人获胜标题", "[bob] 获胜", panel.getTitleText());
+            assertEquals("唯一胜者赛果列失败/胜利/失败",
+                    "失败,胜利,失败", panel.getTableValueAt(0, 4) + "," + panel.getTableValueAt(1, 4)
+                            + "," + panel.getTableValueAt(2, 4));
+        });
         edtRun(frame::shutdown);
     }
 

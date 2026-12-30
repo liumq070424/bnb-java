@@ -11,6 +11,45 @@
 
 ---
 
+### [2026-12-30] #11 实现客户端显示优化：字号/结算赛果/水泡主人色与预警、阶段化时间提醒、提示音（C-06、C-07、C-08、C-09、D-01、D-04）
+
+**修改人：** liumq
+**修改类型：** 新增/修改
+**涉及文件：**
+- `src/bnb/client/ui/UiFonts.java` — 新增：统一放大全部 Swing 界面默认字体 +1pt 并调整按钮/输入框内边距
+- `src/bnb/client/ui/BoardRenderer.java` — 修改：自定义绘制字体 +1、爆炸范围预警计算与轮廓绘制、阶段化剩余时间提醒（ceil 显示/数字闪烁/新整秒弹跳）、水泡主人色着色
+- `src/bnb/client/ui/MainFrame.java`、`LobbyPanel.java`、`RoomPanel.java`、`ResultPanel.java` — 修改：行高/内边距/最小窗口 840×640；ResultPanel 标题与 5 列统计表（TIMEOUT 按玩家区分失败/平局）；MainFrame 接入可注入提示音控制器
+- `src/bnb/client/ui/BeepSink.java`、`SynthBeepSink.java`、`GameBeepController.java` — 新增：最后 5 秒提示音接口、纯 JDK 合成播放与显示秒数去重控制器
+- `src/bnb/server/game/Bomb.java`、`src/bnb/client/state/RenderFrame.java`、`ClientGameState.java` — 修改（协议 v3.8）：bm 项扩展 `ownerId`（6 字段），客户端 5 字段旧项跳过并记录日志
+- `test/bnb/client/ui/UiFontsTest.java`、`BoardRendererTest.java`、`GameBeepControllerTest.java` — 新增：字体、预警/时间阶段/水泡颜色、提示音测试
+- `test/bnb/client/ui/GamePanelTest.java`、`ResultPanelTest.java`、`test/bnb/client/state/ClientGameStateTest.java`、`test/bnb/common/MessageTest.java`、`test/bnb/server/game/BombManagerTest.java` — 修改：快照 6 字段夹具与新行为断言
+- `test/AllTests.java`、`scripts/test.bat`、`scripts/test.sh` — 修改：注册新增测试类
+- `docs/05-接口约定.md`、`docs/04-任务拆分/02-服务端.md`、`docs/04-任务拆分/03-客户端.md`、`docs/02-设计说明/设计说明.md`、`docs/02-设计说明/用户手册.md` — 修改：协议 v3.8（bm ownerId）、C-06/C-09 显示说明、字号/预警/剩余时间/提示音/结算赛果/水泡颜色同步
+- `docs/03-AI会话记录/2026-12-30-003-客户端显示优化与预警提示音.md`、`docs/03-AI会话记录/README.md`、`docs/项目进度.md` — 新增/更新会话记录 003、索引/追溯表与 D-04 备注
+- `docs/log.md` — 本日志 #11
+
+**修改内容：**
+1. 客户端界面字体统一 +1pt；调整按钮/输入框内边距、表格行高、HUD 与日志行距、聊天区内边距和主窗口最小尺寸。
+2. TIMEOUT 结算客户端按自己 alive 显示“失败/平局”，统计表改为 5 列并新增赛果列；未修改服务端胜负逻辑与 GAME_OVER 字段。
+3. STATE 的 bm 项扩展 `ownerId` 为第 6 字段；客户端解析 6 字段并跳过 5 字段旧项；BoardRenderer 按主人色系绘制水泡（浅色填充 + 深色描边，ownerId=0 中性灰蓝兜底）。
+4. 新增水泡爆炸范围预警（只读地图、硬墙停止、软箱包含后停止、多泡按引信/id 优先级去重、不填充轮廓绘制在玩家/水泡之前）。
+5. 剩余时间改为 ceil 显示，删除连续字号摆动；30~6 秒仅数字按约 500ms 闪烁，5~1 秒每进入新整秒数字弹跳一次，初始倒计时/同步/phase=2/结算不触发。
+6. 新增最后 5 秒纯 JDK 合成“滴”音，独立于绘制并通过可注入 BeepSink 与显示秒数去重；重复 STATE/重绘/延迟停滞不重复，GAME_OVER/离开 GAME/断线/关窗停止。
+7. 补档新增会话记录 2026-12-30-003（含两批任务用户提示词原文与实现说明），更新 README 索引与任务×AI 追溯表；D-04 保持进行中（个人主导工作清单待负责人确认）。
+
+**验证记录：**
+- `scripts/build.sh` / `scripts/build.bat`：编译成功（JDK 25.0.4.1）；
+- `scripts/test.bat`：全部测试通过；
+- `java -Dfile.encoding=UTF-8 -cp "out;out-test" AllTests`：执行 39 个入口，通过 39 个，失败 0 个；断言通过 5806 项，失败 0 项；
+- 新增测试：UiFontsTest 37 项、BoardRendererTest 111 项、GameBeepControllerTest 70 项；GamePanelTest 47 项、ResultPanelTest 101 项均通过；
+- 未修改 `.idea`/`.iml`，未引入第三方库，未实现 C-10。
+
+**注意事项：**
+- 对应任务：C-06、C-07、C-08、C-09、D-01、D-04（D-04 保持进行中）；协议版本 v3.8，仅扩展 `STATE.bm` 子字段 `ownerId`，未改消息类型、`GAME_OVER` 字段与服务端胜负逻辑。
+- 真实 GUI 下的视觉观感（预警对比度、数字弹跳、提示音音量）仍需负责人实际运行确认。
+
+---
+
 ### [2026-12-30] #10 补档归档 S-03 ~ D-02 期间的 AI 会话记录并更新索引（D-04）
 
 **修改人：** liumq

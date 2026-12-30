@@ -129,7 +129,7 @@ public class LobbyPanel extends ClientPanel {
         add(top, BorderLayout.NORTH);
 
         roomTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        roomTable.setRowHeight(22);
+        roomTable.setRowHeight(26);
         tableCards.add(new JScrollPane(roomTable), "table");
         tableCards.add(emptyLabel, "empty");
         add(tableCards, BorderLayout.CENTER);

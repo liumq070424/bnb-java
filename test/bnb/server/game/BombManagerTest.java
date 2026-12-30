@@ -75,7 +75,7 @@ public final class BombManagerTest {
         check("bombAt(2,1) 为空", manager.bombAt(2, 1).isEmpty(), "");
         assertEquals("activeCountOf(1)=1", 1, manager.activeCountOf(1));
         assertEquals("activeCountOf(2)=0", 0, manager.activeCountOf(2));
-        assertEquals("bomb 快照项", "1,1,1,3000,1", b.encodeSnapshot());
+        assertEquals("bomb 快照项", "1,1,1,3000,1,1", b.encodeSnapshot());
 
         // 初始上限 1：同格再按无效（同格也占用）
         check("上限 1 同格再放无效", !manager.tryPlace(p), "");
@@ -215,7 +215,7 @@ public final class BombManagerTest {
         for (Bomb b : manager.active()) {
             assertEquals("2 次 advance 后引信 2960（id=" + b.getId() + "）", 2960, b.getFuseRemainMs());
         }
-        assertEquals("2960/2 快照项", "1,1,1,2960,2", manager.active().get(0).encodeSnapshot());
+        assertEquals("2960/2 快照项", "1,1,1,2960,2,1", manager.active().get(0).encodeSnapshot());
 
         // 继续推进 147 次（总计 149 次，引信 20ms）
         for (int k = 3; k <= 149; k++) {
@@ -283,11 +283,11 @@ public final class BombManagerTest {
         assertEquals("第 1 个 power 锁定 3", 3, b1.getPower());
         p.setPower(5);
         assertEquals("玩家改 power=5 后已放水泡 power 仍 3", 3, b1.getPower());
-        assertEquals("已放水泡快照 power 仍 3", "1,1,1,3000,3", b1.encodeSnapshot());
+        assertEquals("已放水泡快照 power 仍 3 与 ownerId", "1,1,1,3000,3,1", b1.encodeSnapshot());
         check("第 2 个放泡", moveToAndPlace(manager, p, 2, 1), "");
         Bomb b2 = manager.active().get(1);
         assertEquals("第 2 个 power 使用新值 5", 5, b2.getPower());
-        assertEquals("第 2 个快照项", "2,2,1,3000,5", b2.encodeSnapshot());
+        assertEquals("第 2 个快照项", "2,2,1,3000,5,1", b2.encodeSnapshot());
 
         // 受控范围校验
         check("setPower(0) 抛 IllegalArgumentException",
@@ -336,7 +336,7 @@ public final class BombManagerTest {
         assertEquals("STATE remain=179960", "179960", state.getField(2));
         assertEquals("STATE pl 玩家仍在出生点",
                 "1,1000,1000,D,1,1,1,1,0;2,13000,1000,D,1,1,1,1,0", state.getField(4));
-        assertEquals("STATE bm 格式 id,cx,cy,remainMs,power", "1,1,1,2960,1", state.getField(5));
+        assertEquals("STATE bm 格式 id,cx,cy,remainMs,power,ownerId", "1,1,1,2960,1,1", state.getField(5));
         assertEquals("STATE bl 仍为空", "", state.getField(6));
         assertEquals("STATE it 仍为空", "", state.getField(7));
 
@@ -399,7 +399,7 @@ public final class BombManagerTest {
         room.tick(); // tick152 快照
         Message state = listener.messages.get(listener.messages.size() - 1);
         assertEquals("bm 按 id 升序拼接（与坐标无关）",
-                "1,13,1,2960,2;2,1,1,2960,3", state.getField(5));
+                "1,13,1,2960,2,2;2,1,1,2960,3,1", state.getField(5));
         assertEquals("pl 反映受控 power 设置",
                 "1,1000,1000,D,1,3,1,1,0;2,13000,1000,D,1,2,1,1,0", state.getField(4));
 
@@ -496,7 +496,7 @@ public final class BombManagerTest {
         assertEquals("离开水泡格朝向 R", Direction.RIGHT, p.getFacing());
         assertEquals("离开水泡格起步固定点 1100", 1100, p.fixedX());
         Message at152 = listener.messages.get(listener.messages.size() - 1);
-        assertEquals("离开时水泡仍在 bm 中（2960）", "1,1,1,2960,1", at152.getField(5));
+        assertEquals("离开时水泡仍在 bm 中（2960，含 ownerId）", "1,1,1,2960,1,1", at152.getField(5));
 
         // 松开 R，10 tick 落到 (2,1)
         room.enqueueInput(1, new Message(MessageType.MOVE, "R", "0"));
@@ -548,7 +548,7 @@ public final class BombManagerTest {
         check("死亡后水泡仍在占用查询", room.getBombManager().hasBombAt(1, 1), "");
         Message at160 = listener.messages.get(listener.messages.size() - 1);
         assertEquals("tick160 快照 pl alive=0", "1,1000,1000,D,0,1,1,1,0", at160.getField(4));
-        assertEquals("tick160 快照 bm 仍在计时", "1,1,1,2800,1", at160.getField(5));
+        assertEquals("tick160 快照 bm 仍在计时（含 ownerId）", "1,1,1,2800,1,1", at160.getField(5));
 
         advance(room, 140); // tick300：共 150 次推进，到期
         assertEquals("主人死亡后水泡仍按时到期", 0, room.getBombManager().active().size());

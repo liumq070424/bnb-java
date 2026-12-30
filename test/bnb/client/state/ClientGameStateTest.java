@@ -61,7 +61,7 @@ public final class ClientGameStateTest {
         state.onMessage(new Message(MessageType.GAME_START, "3000", "180000"), 500);
         String map = mapOf();
         String pl = "1,1500,1000,R,1,2,3,4,5;bad-item;2,2000,1000,U,0,1,1,1,1;3,abc,1000,D,1,1,1,1,0";
-        String bm = "1,2,3,2960,2;bad;2,x,3,100,1";
+        String bm = "1,2,3,2960,2,1;2,3,3,1000,1;bad;3,x,3,100,1,1";
         String bl = "16,400;bad";
         String it = "2,3,P;bad;3,4,X;4,5,S";
         state.onMessage(stateMsg(10, 1, 179000, map, pl, bm, bl, it), 2000);
@@ -85,8 +85,9 @@ public final class ClientGameStateTest {
             check("第二个玩家 alive=0", !p2.alive(), "");
             assertEquals("bm 跳过非法项保留 1 个", 1, latest.getBombs().size());
             RenderFrame.Bomb bomb = latest.getBombs().get(0);
-            assertEquals("bm 字段解析", "1,2,3,2960,2",
-                    bomb.id() + "," + bomb.cx() + "," + bomb.cy() + "," + bomb.remainMs() + "," + bomb.power());
+            assertEquals("bm 字段解析", "1,2,3,2960,2,1",
+                    bomb.id() + "," + bomb.cx() + "," + bomb.cy() + "," + bomb.remainMs()
+                            + "," + bomb.power() + "," + bomb.ownerId());
             assertEquals("bl 跳过非法项保留 1 个", 1, latest.getBlasts().size());
             assertEquals("bl 字段解析", "16,400",
                     latest.getBlasts().get(0).idx() + "," + latest.getBlasts().get(0).remainMs());
@@ -143,7 +144,7 @@ public final class ClientGameStateTest {
         String map1 = mapOf();
         String map2 = mapWith(Map.of(20, '1'));
         state.onMessage(stateMsg(1, 0, 3000, map1,
-                "1,1000,1000,U,1,1,1,1,0", "1,5,5,3000,1", "", "6,6,P"), 1000);
+                "1,1000,1000,U,1,1,1,1,0", "1,5,5,3000,1,1", "", "6,6,P"), 1000);
         // renderTime = nowMs - 100：首帧到达时间 1000，before renderTime 仍同步中
         check("renderTime 早于首帧到达时间返回同步中", state.sample(1050).isSyncing(), "");
         RenderFrame f1 = state.sample(1100); // renderTime=1000 == 首帧到达
@@ -152,7 +153,7 @@ public final class ClientGameStateTest {
         assertEquals("单帧地图取最新", map1, f1.getMap());
 
         state.onMessage(stateMsg(2, 1, 179960, map2,
-                "1,2000,1000,D,0,2,2,2,3", "2,6,6,2000,2", "17,380", "7,7,B"), 1100);
+                "1,2000,1000,D,0,2,2,2,3", "2,6,6,2000,2,2", "17,380", "7,7,B"), 1100);
         RenderFrame mid = state.sample(1150); // renderTime=1050，A=1000(1000), B=1100(2000)，alpha=0.5
         assertEquals("插值中点 fx=1500", 1500, mid.getPlayers().get(0).fx());
         assertEquals("插值中点 fy 保持", 1000, mid.getPlayers().get(0).fy());
@@ -165,9 +166,9 @@ public final class ClientGameStateTest {
         assertEquals("地图取最新帧", map2, mid.getMap());
         assertEquals("phase 取最新帧", 1, mid.getPhase());
         assertEquals("remain 取最新帧", 179960, mid.getRemainMs());
-        assertEquals("bm 取最新帧", "2,6,6,2000,2", mid.getBombs().get(0).id() + "," + mid.getBombs().get(0).cx()
+        assertEquals("bm 取最新帧", "2,6,6,2000,2,2", mid.getBombs().get(0).id() + "," + mid.getBombs().get(0).cx()
                 + "," + mid.getBombs().get(0).cy() + "," + mid.getBombs().get(0).remainMs()
-                + "," + mid.getBombs().get(0).power());
+                + "," + mid.getBombs().get(0).power() + "," + mid.getBombs().get(0).ownerId());
         assertEquals("bl 取最新帧", 17, mid.getBlasts().get(0).idx());
         assertEquals("it 取最新帧", ItemType.BOMB, mid.getItems().get(0).type());
 

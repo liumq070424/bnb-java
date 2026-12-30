@@ -51,6 +51,9 @@ public final class AllTests {
             "bnb.client.ui.GamePanelTest",
             "bnb.client.ui.ResultPanelTest",
             "bnb.client.ui.MainFrameResultTest",
+            "bnb.client.ui.UiFontsTest",
+            "bnb.client.ui.BoardRendererTest",
+            "bnb.client.ui.GameBeepControllerTest",
             "bnb.server.EndToEndFlowTest"
     };
 

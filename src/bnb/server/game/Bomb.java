@@ -9,7 +9,7 @@ import bnb.common.GameConfig;
  * 放置瞬间锁定的威力 {@code power}、引信剩余毫秒 {@code fuseRemainMs}
  * （初始 {@link GameConfig#BOMB_DELAY_MS} = 3000，每 tick 按 {@link GameConfig#TICK_MS} 递减）。
  *
- * <p>快照 {@code bm} 列表项格式见接口约定 §5.3：{@code id,cx,cy,remainMs,power}。
+ * <p>快照 {@code bm} 列表项格式见接口约定 §5.3：{@code id,cx,cy,remainMs,power,ownerId}。
  * 由 {@link BombManager} 创建与管理；水泡的放置校验、占用查询、引信推进与爆炸标记均不在本类实现。
  */
 public final class Bomb {
@@ -104,12 +104,12 @@ public final class Bomb {
     }
 
     /**
-     * 编码为快照 {@code bm} 列表项：{@code id,cx,cy,remainMs,power}。
+     * 编码为快照 {@code bm} 列表项：{@code id,cx,cy,remainMs,power,ownerId}。
      *
      * @return 水泡快照子串
      */
     public String encodeSnapshot() {
-        return id + "," + cx + "," + cy + "," + fuseRemainMs + "," + power;
+        return id + "," + cx + "," + cy + "," + fuseRemainMs + "," + power + "," + ownerId;
     }
 
     @Override
