@@ -60,6 +60,7 @@ public final class RoomTest {
         testOneBackAndTimeoutAutoReset();
         testThreePlayersTwoLeaveOpponentsLeftAndHostTransfer();
         testResultLeaveAndTimeoutLastReturnInterleavings();
+        testResultLeaveWithReturnedMemberNoPrematureUpdate();
         testConcurrentJoinNeverExceedsCapacity();
         testConcurrentCreateAndJoinSameSessionNoDoubleRoom();
 
@@ -806,7 +807,7 @@ public final class RoomTest {
             env.assertNoMessage(b, "离开者无额外广播 B");
         }
 
-        // 场景 2：RESULT 中无人返回，A 离开 → 剩 B 未返回，保持 RESULT 并广播更新；超时后自动重置
+        // 场景 2：RESULT 中无人返回，A 离开 → 剩 B 未返回，保持 RESULT 且不再广播未重置的成员变化；超时后自动重置
         try (Env env = new Env()) {
             MutableClock clock = new MutableClock(0L);
             GameScheduler manual = new GameScheduler(clock);
@@ -830,8 +831,7 @@ public final class RoomTest {
 
             env.lobby.leaveRoom(a);
             assertEquals("A 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(a, 3000));
-            assertEquals("B 收到成员变化 ROOM_UPDATE（未重置）",
-                    "ROOM_UPDATE|1|res2|2|2:bob:0", env.readNonState(b, 3000));
+            env.assertNoMessage(b, "RESULT 未重置成员离开不广播 ROOM_UPDATE");
             assertEquals("B 未返回仍 RESULT", RoomState.RESULT, room.getState());
             check("房主转移给 B", room.isHost(b), "");
             assertEquals("超时任务仍在", 1, manual.pendingTimeoutCount());
@@ -903,6 +903,61 @@ public final class RoomTest {
             env.assertNoMessage(a, "顺序2 无额外广播 A");
             env.assertNoMessage(b, "顺序2 无额外广播 B");
             assertEquals("顺序2 仍 WAITING", RoomState.WAITING, room.getState());
+        }
+    }
+
+    /** S-12/C-09：RESULT 中已发送 BACK_TO_ROOM 的成员在他人离开（未重置）时不再收到未重置 ROOM_UPDATE。 */
+    private static void testResultLeaveWithReturnedMemberNoPrematureUpdate() throws Exception {
+        try (Env env = new Env()) {
+            MutableClock clock = new MutableClock(0L);
+            GameScheduler manual = new GameScheduler(clock);
+            env.lobby.setGameScheduler(manual);
+            env.lobby.setGameSeedSupplier(() -> 79L);
+            Session a = env.login("alice");
+            Session b = env.login("bob");
+            Session c = env.login("carol");
+            Room room = env.lobby.createRoom(a, "res3");
+            env.lobby.joinRoom(b, 1);
+            env.lobby.joinRoom(c, 1);
+            room.setReady(b, true);
+            room.setReady(c, true);
+            env.drainAll();
+            room.requestStart(a);
+            assertEquals("A GAME_START", "GAME_START|3000|180000", env.read(a, 3000));
+            assertEquals("B GAME_START", "GAME_START|3000|180000", env.read(b, 3000));
+            assertEquals("C GAME_START", "GAME_START|3000|180000", env.read(c, 3000));
+            room.onRoundOver(new RoundResult(RoundResult.TIMEOUT, 0, "1,0,180000,1;2,0,180000,1;3,0,180000,1"));
+            String over = "GAME_OVER|TIMEOUT|0|1,0,180000,1;2,0,180000,1;3,0,180000,1";
+            assertEquals("A GAME_OVER", over, env.read(a, 3000));
+            assertEquals("B GAME_OVER", over, env.read(b, 3000));
+            assertEquals("C GAME_OVER", over, env.read(c, 3000));
+            String overUpdate = "ROOM_UPDATE|1|res3|1|1:alice:0;2:bob:1;3:carol:1";
+            assertEquals("A 结算后 ROOM_UPDATE", overUpdate, env.read(a, 3000));
+            assertEquals("B 结算后 ROOM_UPDATE", overUpdate, env.read(b, 3000));
+            assertEquals("C 结算后 ROOM_UPDATE", overUpdate, env.read(c, 3000));
+
+            // A 点击返回（returned={A}），尚未全员返回
+            room.backToRoom(a);
+            assertEquals("A 已返回但未全员返回仍 RESULT", RoomState.RESULT, room.getState());
+            env.assertNoMessage(a, "A 返回后无广播");
+            // B 在 RESULT 中离开：剩 A/C，C 未返回 → 未重置，不得向 A/C 广播未重置成员变化
+            env.lobby.leaveRoom(b);
+            assertEquals("B 收到 ROOM_LEFT|1", "ROOM_LEFT|1", env.readNonState(b, 3000));
+            env.assertNoMessage(a, "未重置成员离开不通知已返回的 A（不提前切 ROOM）");
+            env.assertNoMessage(c, "未重置成员离开不广播给 C");
+            assertEquals("成员离开未触发重置仍 RESULT", RoomState.RESULT, room.getState());
+            assertEquals("成员列表剩 A/C（未重置前保留 C 的准备状态）",
+                    "1:alice:0;3:carol:1", room.encodePlayers());
+
+            // C 也返回后剩余成员全部已返回 → 立即重置并广播一次完整重置状态
+            room.backToRoom(c);
+            assertEquals("剩余成员全部返回后 WAITING", RoomState.WAITING, room.getState());
+            String reset = "ROOM_UPDATE|1|res3|1|1:alice:0;3:carol:0";
+            assertEquals("A 收到重置 ROOM_UPDATE", reset, env.readNonState(a, 3000));
+            assertEquals("C 收到重置 ROOM_UPDATE", reset, env.readNonState(c, 3000));
+            env.assertNoMessage(a, "重置只广播一次 A");
+            env.assertNoMessage(c, "重置只广播一次 C");
+            assertEquals("重置后超时任务取消", 0, manual.pendingTimeoutCount());
         }
     }
 

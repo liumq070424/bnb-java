@@ -30,8 +30,8 @@ import java.util.logging.Logger;
  * 客户端主窗口与界面切换框架（C-02 ~ C-05，接口约定 §8.2 / §8.4）。
  *
  * <p>JFrame + CardLayout 管理五个单例界面（LOGIN / LOBBY / ROOM / GAME / RESULT），启动显示 LOGIN：
- * LOGIN/LOBBY/ROOM/GAME 为正式界面（{@link LoginPanel}/{@link LobbyPanel}/{@link RoomPanel}/{@link GamePanel}），
- * RESULT 在 C-09 完成前为可 reset 的占位面板。
+ * LOGIN/LOBBY/ROOM/GAME/RESULT 均为正式界面
+ * （{@link LoginPanel}/{@link LobbyPanel}/{@link RoomPanel}/{@link GamePanel}/{@link ResultPanel}）。
  * 本类实现 {@link ClientListener} 并统一负责全部状态迁移、消息分发、会话与房间数据维护；
  * 面板只通过本类获取会话/房间数据并回传用户操作，不自行注册监听器。
  *
@@ -91,7 +91,7 @@ public class MainFrame implements ClientListener {
     private final ClientGameState gameState;
     private final InputState inputState;
     private final GamePanel gamePanel;
-    private final PlaceholderPanel resultPanel;
+    private final ResultPanel resultPanel;
 
     /** 当前界面（启动前为 null）。 */
     private Screen currentScreen;
@@ -181,7 +181,7 @@ public class MainFrame implements ClientListener {
         this.roomPanel = new RoomPanel(this);
         this.gamePanel = new GamePanel(gameState, inputState);
         this.gameState.setRepaintCallback(gamePanel::repaint);
-        this.resultPanel = new PlaceholderPanel("RESULT");
+        this.resultPanel = new ResultPanel(this);
         putPanel(Screen.LOGIN, loginPanel);
         putPanel(Screen.LOBBY, lobbyPanel);
         putPanel(Screen.ROOM, roomPanel);
@@ -239,6 +239,7 @@ public class MainFrame implements ClientListener {
     public void shutdown() {
         gameState.stop();
         inputState.setActive(false);
+        resultPanel.onLeave();
         lobbyPanel.onLeave();
         loginPanel.cancelPending();
         gameClient.close("WINDOW_CLOSED");
@@ -337,6 +338,10 @@ public class MainFrame implements ClientListener {
 
     public GamePanel getGamePanel() {
         return gamePanel;
+    }
+
+    public ResultPanel getResultPanel() {
+        return resultPanel;
     }
 
     public ClientGameState getGameState() {
@@ -677,6 +682,8 @@ public class MainFrame implements ClientListener {
         backToRoomSent = false;
         gameState.onMessage(msg); // GAME_OVER：先停止渲染 Timer 并保留最后状态
         inputState.setActive(false);
+        // 将结果数据与当前 playerId/idToName 一并交给 ResultPanel，再切到 RESULT
+        resultPanel.setResult(gameOverReason, winnerId, stats, playerId, idToName);
         switchTo(Screen.RESULT);
     }
 
@@ -728,6 +735,14 @@ public class MainFrame implements ClientListener {
             }
             return;
         }
+        // RESULT 中收到 417 BACK_TO_ROOM：视为服务端返回超时已重置，切回 ROOM 且不弹错误提示
+        if (currentScreen == Screen.RESULT && code != null && code == 417 && "BACK_TO_ROOM".equals(req)) {
+            resultPanel.stopCountdown();
+            backToRoomSent = false;
+            resetLocalRoomReadyFlags();
+            switchTo(Screen.ROOM);
+            return;
+        }
         // ERROR 411：MainFrame 统一回大厅并请求列表（房间不存在/已解散）
         if (code != null && code == 411
                 && (currentScreen == Screen.ROOM || currentScreen == Screen.GAME || currentScreen == Screen.RESULT)) {
@@ -756,6 +771,10 @@ public class MainFrame implements ClientListener {
             } else {
                 roomPanel.showMessage(text);
             }
+            return;
+        }
+        if (currentScreen == Screen.RESULT) {
+            resultPanel.onServerError(code == null ? -1 : code, req);
             return;
         }
         ClientPanel panel = currentScreen == null ? null : panels.get(currentScreen);
@@ -794,6 +813,9 @@ public class MainFrame implements ClientListener {
             gameState.stop();
             inputState.setActive(false);
         }
+        if (currentScreen == Screen.RESULT && screen != Screen.RESULT) {
+            resultPanel.onLeave();
+        }
         if (currentScreen == Screen.LOBBY && screen != Screen.LOBBY) {
             lobbyPanel.onLeave();
         }
@@ -809,7 +831,18 @@ public class MainFrame implements ClientListener {
             lobbyPanel.onEnter();
         } else if (screen == Screen.ROOM) {
             roomPanel.updateRoom(roomId, roomName, hostId, roomPlayers, playerId);
+        } else if (screen == Screen.RESULT) {
+            resultPanel.onEnter();
         }
+    }
+
+    /** 服务端已重置回 WAITING 时本地同步：所有成员 ready=false（房主/昵称保持）。 */
+    private void resetLocalRoomReadyFlags() {
+        List<RoomPlayer> reset = new ArrayList<>(roomPlayers.size());
+        for (RoomPlayer p : roomPlayers) {
+            reset.add(new RoomPlayer(p.id(), p.name(), false));
+        }
+        roomPlayers = List.copyOf(reset);
     }
 
     /** 应用房间信息并更新 idToName（ROOM_UPDATE 累加更新昵称映射，保留历史昵称供结算展示）。 */

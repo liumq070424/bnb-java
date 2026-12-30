@@ -30,7 +30,9 @@ for T in bnb.common.GameConfigTest bnb.common.MessageTest bnb.common.MapCodecTes
          bnb.client.ClientMainTest bnb.client.net.GameClientTest bnb.client.ui.MainFrameTest \
          bnb.client.ui.LoginPanelTest bnb.client.ui.LobbyPanelTest bnb.client.ui.RoomPanelTest \
          bnb.client.state.ClientGameStateTest bnb.client.state.InputStateTest \
-         bnb.client.ui.GamePanelTest bnb.client.ui.MainFrameGameStateTest; do
+         bnb.client.ui.GamePanelTest bnb.client.ui.MainFrameGameStateTest \
+         bnb.client.ui.ResultPanelTest bnb.client.ui.MainFrameResultTest \
+         bnb.server.EndToEndFlowTest; do
   run java -Dfile.encoding=UTF-8 -cp "out${SEP}out-test" "$T"
 done
 

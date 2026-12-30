@@ -11,6 +11,45 @@
 
 ---
 
+### [2026-12-29] #9 实现结算界面与返回流程、单元测试收口与多实例联调（C-09、D-01、D-02）
+
+**修改人：** liumq
+**修改类型：** 新增
+**涉及文件：**
+- `src/bnb/client/ui/ResultPanel.java` — 新增 C-09 结算界面（标题/副标题、stats 解析与本人高亮、15 秒自动返回倒计时、返回/离开按钮、ERROR 停表；可注入短倒计时测试）
+- `src/bnb/client/ui/MainFrame.java` — 修改：RESULT 占位替换为 `ResultPanel`，`GAME_OVER` 传入 reason/winner/stats/playerId/idToName；`switchTo`/`shutdown`/离开 RESULT 停表；RESULT 中 `ERROR 417 BACK_TO_ROOM` 视为服务端超时重置切回 ROOM 并清本地 ready/标志，不弹错误；RESULT 其他 ERROR 停表
+- `src/bnb/server/lobby/Room.java` — 修改（S-12 并发收口）：`leave` 在 RESULT 未触发重置时不再广播未重置的成员变化 `ROOM_UPDATE`
+- `test/bnb/client/ui/ResultPanelTest.java`、`test/bnb/client/ui/MainFrameResultTest.java` — 新增：C-09 面板与 MainFrame 接入/并发竞态测试
+- `test/bnb/server/lobby/RoomTest.java` — 修改：更新 RESULT 阶段离开不广播断言并新增已发送 BACK_TO_ROOM 成员不被提前切回 ROOM 的用例
+- `test/bnb/server/EndToEndFlowTest.java` — 新增：真实 ServerMain + 真实 TCP 客户端端到端联调（2 人完整对局/移动/放泡/炸箱掉落与拾取/胜负/GAME_OVER/BACK_TO_ROOM/重置/再开局；3 人断线与离开 OPPONENTS_LEFT/服务端关闭；满员 412 与游戏中 413；15s 自动返回与服务端超时竞态）
+- `test/AllTests.java` — 新增 D-01 统一测试入口（子 JVM 顺序执行 34 个测试类 + 2 个自测入口并汇总断言统计，失败退出码 1）
+- `scripts/test.bat`、`scripts/test.sh` — 修改：同步 `ResultPanelTest`、`MainFrameResultTest`、`EndToEndFlowTest`
+- `docs/05-接口约定.md` — 修改：§8.4 增加 C-09 落地与并发收口说明，§12 增加 D-01 落地说明，§13 登记 v3.7
+- `docs/04-任务拆分/D-02-人工联调清单.md` — 新增：多窗口 GUI/多进程人工检查清单（M-01~M-16，含步骤/预期/对应任务，执行记录待负责人填写）
+- `docs/项目进度.md` — 修改：C-09、D-01 标记已完成（2026-12-29）；D-02 置为 🟨 进行中（自动化端到端已通过，人工联调清单待负责人执行填写）；统计与变更记录更新
+- `docs/04-任务拆分/03-客户端.md`、`docs/04-任务拆分/04-联调测试与交付.md` — 修改：C-09、D-01 状态置为 ✅ 已完成，D-02 状态置为 🟨 进行中
+- `docs/log.md` — 本日志 #9
+
+**修改内容：**
+1. C-09：实现 `ResultPanel` 并接入 `MainFrame` 状态机；进入 RESULT 启动 15 秒自动返回倒计时，支持短时间注入测试；返回/离开按钮、重复点击抑制、自动返回只发送一次；收到 417 BACK_TO_ROOM 视为服务端已超时重置切回 ROOM；修复 S-12 RESULT 成员离开广播导致的客户端提前切回 ROOM 问题。
+2. D-01：新增 `test/AllTests.java` 统一入口并保留 scripts 回归脚本；核对既有 G-02~G-04、S-03、S-07~S-11 覆盖；执行变异抽查并恢复。
+3. D-02：补齐真实 TCP 端到端自动化联调并整理人工联调清单；自动化未发现新增缺陷，人工场景待负责人实际执行填写。
+
+**变异抽查与恢复记录：**
+- 临时将 `src/bnb/common/GameConfig.java` 中 `MOVE_STEP_MS` 由 `20` 改为 `10` 后编译并运行 `PlayerMovementTest`：退出码 1，出现 5 项失败（如“速度 5 单格耗时 120”期望 120 实际 160）；
+- 立即恢复 `MOVE_STEP_MS = 20`（`git diff -- src/bnb/common/GameConfig.java` 为空），重新编译并运行 `PlayerMovementTest` 退出码 0，无变异改动残留。
+
+**验证记录：**
+- `scripts/build.bat`：编译成功（JDK 25.0.4.1，退出码 0）；
+- `java -Dfile.encoding=UTF-8 -cp "out;out-test" AllTests`：36 个入口全部通过，断言通过 5538 项、失败 0 项，退出码 0；
+- `scripts/test.bat` / `scripts/test.sh`：全部测试类（34 个）与 2 个自测入口通过，退出码 0；
+- 自动化端到端（`EndToEndFlowTest` 83 项）：真实 Server + 2/3 客户端完整对局与再开局、游戏中离开/断线 OPPONENTS_LEFT、服务端关闭 KICKED、满员 412/游戏中 413、C-09 15s 自动返回与服务端超时两种先后顺序竞态均通过；
+- 人工联调（多窗口 GUI/真实多进程/Alt+Tab/窗口关闭/3 房间并发/连续多局/录屏前试玩）未执行，已列入 `docs/04-任务拆分/D-02-人工联调清单.md` 等待负责人实际执行并填写。
+
+**注意事项：**
+- 对应任务：C-09（已完成）、D-01（已完成）、D-02（🟨 进行中：自动化端到端已通过，人工联调清单尚未执行）、S-12 并发收口；未修改协议消息类型与字段；未实现 C-10；未改 AI 会话记录。
+- 人工执行记录不得由 AI 代填；执行后请在 `docs/log.md` 追加实际记录与截图/日志证据，再更新 D-02 状态。
+
 ### [2026-12-20] #8 实现登录会话与昵称管理（S-02）
 
 **修改人：** liumq
