@@ -30,6 +30,7 @@ public final class ResultPanelTest {
         try {
             testTitleSubtitleAndStatsDisplay();
             testTimeoutPerPlayerOutcomeAndAllDeadDraw();
+            testDeclaredDeadWinnerNeverShownAsWinner();
             testBackButtonOnceAndNoDuplicateAutoReturn();
             testAutoReturnAtZeroOnce();
             testLeaveButtonAndErrorStopCountdown();
@@ -127,6 +128,56 @@ public final class ResultPanelTest {
         assertEquals("parseStats kills/survived/alive", "2,10500,true",
                 parsed.get(0).kills() + "," + parsed.get(0).survivedMs() + "," + parsed.get(0).alive());
         check("parseStats 空串为空", ResultPanel.parseStats("").isEmpty(), "");
+        edtRun(frame::shutdown);
+    }
+
+    /** 声明的胜者在 stats 中为“阵亡”或所有玩家均阵亡时，页面顶部不能显示“获胜/胜利”，应为“平局”。 */
+    private static void testDeclaredDeadWinnerNeverShownAsWinner() {
+        TestGameClient client = new TestGameClient();
+        client.connected = true;
+        MainFrame frame = edt(() -> new MainFrame(client, false));
+        ResultPanel panel = edt(frame::getResultPanel);
+        Map<Integer, String> names = Map.of(1, "alice", 2, "bob");
+
+        // 2 人全部阵亡但服务器/数据仍给出 winner=1：标题与赛果不能显示“获胜/胜利”
+        String allDead = "1,0,1200,0;2,0,1100,0";
+        for (int self : new int[]{1, 2}) {
+            edtRun(() -> panel.setResult("LAST_SURVIVOR", 1, allDead, self, names));
+            edtRun(() -> {
+                assertEquals("全部阵亡即使 winner=1 标题也不为获胜 self=" + self,
+                        "平局", panel.getTitleText());
+                assertEquals("全部阵亡两行存活状态均为阵亡",
+                        "阵亡,阵亡", panel.getTableValueAt(0, 3) + "," + panel.getTableValueAt(1, 3));
+                assertEquals("全部阵亡赛果全部平局",
+                        "平局,平局", panel.getTableValueAt(0, 4) + "," + panel.getTableValueAt(1, 4));
+            });
+        }
+
+        // 不同结束原因但声明的胜者已阵亡且无人存活：同样不得显示获胜
+        for (String reason : new String[]{"OPPONENTS_LEFT", "TIMEOUT", "ALL_DEAD"}) {
+            edtRun(() -> panel.setResult(reason, 2, allDead, 2, names));
+            edtRun(() -> {
+                assertEquals(reason + " 全部阵亡且 winner 已阵亡标题平局", "平局", panel.getTitleText());
+                assertEquals(reason + " 全部阵亡赛果全部平局",
+                        "平局,平局", panel.getTableValueAt(0, 4) + "," + panel.getTableValueAt(1, 4));
+            });
+        }
+
+        // 声明胜者阵亡但另有存活者：不显示该阵亡玩家获胜；赛果不能给阵亡者“胜利”
+        edtRun(() -> panel.setResult("LAST_SURVIVOR", 1, "1,0,1000,0;2,0,2000,1", 2, names));
+        edtRun(() -> {
+            assertEquals("胜者阵亡时标题不为该玩家获胜", "平局", panel.getTitleText());
+            assertEquals("行0阵亡者赛果不为胜利", "平局", panel.getTableValueAt(0, 4));
+            assertEquals("行1存活者赛果平局（与标题自洽）", "平局", panel.getTableValueAt(1, 4));
+        });
+
+        // 声明的胜者确实存活：保持原有获胜展示
+        edtRun(() -> panel.setResult("LAST_SURVIVOR", 2, "1,0,1000,0;2,0,2000,1", 1, names));
+        edtRun(() -> {
+            assertEquals("胜者存活时保持他人获胜标题", "[bob] 获胜", panel.getTitleText());
+            assertEquals("胜者存活时胜者赛果胜利", "胜利", panel.getTableValueAt(1, 4));
+            assertEquals("胜者存活时阵亡者赛果失败", "失败", panel.getTableValueAt(0, 4));
+        });
         edtRun(frame::shutdown);
     }
 

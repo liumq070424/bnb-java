@@ -11,6 +11,139 @@
 
 ---
 
+### [2026-12-31] #15 最终交付收口：录屏入库、任务状态收口、v1.0 打包与标签
+
+**修改人：** liumq
+**修改类型：** 新增/修改
+**涉及文件：**
+- `video/泡泡堂-01-项目讲解.mp4`、`video/泡泡堂-02-游戏演示.mp4` — 新增：两段独立录屏（第一段 04:59 / 31.9MB，第二段 03:44 / 42.8MB，均为 1920×1080、30fps、H.264+AAC）
+- `video/README.md` — 修改：状态改为“已完成”，登记两段录屏的文件名、时长、大小、录制日期与版本
+- `docs/04-任务拆分/D-02-人工联调清单.md` — 修改：标题改为“已完成”；M-01 ~ M-22 与第 0 节检查项填写 2026-12-31 通过（负责人执行确认）；新增“3. 人工执行摘要”
+- `docs/03-AI会话记录/个人主导工作清单.md` — 修改：确认状态与确认记录更新为本人 2026-12-31 确认（可用于录屏讲解）
+- `docs/04-任务拆分/D-06-最终交付清单.md` — 修改：状态改为“已完成”，逐项勾选发布前检查清单，记录最终回归、交付包与 v1.0 标签执行结果
+- `docs/项目进度.md` — 修改：D-02、D-04、D-05、D-06 标记 ✅ 已完成（2026-12-31）；总体统计更新为已完成 31 / 进行中 0 / 未开始 0 / 取消 1；M4、M5 里程碑完成；风险记录收口
+- `README.md` — 修改：当前状态、仓库结构、文档导航与交付打包说明同步为 v1.0 最终交付状态
+- `docs/log.md` — 本日志 #15
+
+**修改内容：**
+1. D-05 录屏归档：两段独立视频放入 `video/` 并在 `video/README.md` 索引登记；第一段在 IDEA 中全程鼠标操作完成架构、核心代码、个人主导工作与开发过程讲解，第二段为游戏完整功能演示。
+2. 剩余任务收口：D-02 人工联调清单 M-01 ~ M-22 由负责人执行确认通过；D-04 个人主导工作清单经本人确认；D-05、D-06 完成；32 项任务中 31 项完成、C-10（P2 可选）按计划取消，M4/M5 里程碑完成。
+3. D-06 最终打包：执行 `bash scripts/build.sh`、`bash scripts/test.sh` 与 `AllTests`（42 个入口、6025 项断言全部通过）；`bash scripts/package-release.sh v1.0` 生成 `dist/bnb-java-v1.0.zip`；创建并推送 `v1.0` 标签；交付压缩包复制到桌面用于提交。
+4. 仓库公开：GitHub 仓库转为 public，便于课程检查；`main` 分支同步到最终交付提交。
+
+**注意事项：**
+- 按负责人要求，本次不新增 2026-12-31 的 AI 会话记录：`docs/03-AI会话记录/` 保持既有 16 份归档与索引，不上传当日会话。
+- 录屏须为本人语音讲解，严禁 AI 语音、AI 数字人或拼接他人作品；`video/` 内为独立成片的两段视频，未合并为一个文件。
+
+**验证记录：**
+- `bash scripts/build.sh`：JDK 25.0.4.1（`--release 17`）编译成功；
+- `bash scripts/test.sh`：42 个测试入口、6025 项断言，失败 0 项，`[PASSED] All tests passed.`；
+- `bash scripts/package-release.sh v1.0`：交付物清单校验通过，生成 `dist/bnb-java-v1.0.zip`，解压抽查无 `out/`、`out-test/`、`.idea/`、`*.iml`、临时文件；
+- `git tag v1.0` 已创建并推送；GitHub 仓库已设为 public。
+
+---
+
+### [2026-12-30] #14 修复结算页“表格阵亡但顶部仍显示获胜”的展示矛盾
+
+**修改人：** liumq
+**修改类型：** 修复
+**涉及文件：**
+- `src/bnb/client/ui/ResultPanel.java` — 修改：结算标题/赛果与 stats 存活状态自洽：仅当声明的胜者在 stats 中存活（或 stats 为空）时才显示“获胜/胜利”；胜者已阵亡或全部玩家阵亡时按平局处理（副标题按同归于尽显示）
+- `test/bnb/client/ui/ResultPanelTest.java` — 修改：新增死亡胜者/全员阵亡回归用例（不同 reason、不同 self、阵亡胜者+存活者、正常存活胜者）
+- `docs/05-接口约定.md` — 修改：C-09 结算展示补充展示自洽规则
+- `docs/log.md` — 本日志 #14
+
+**验证记录：**
+- `scripts/build.sh`：编译成功；
+- `ResultPanelTest`：119 项通过；`AllTests`：42 个入口全部通过，断言通过 6025 项、失败 0 项。
+
+**注意事项：**
+- 仅修正客户端结算展示；未修改服务端胜负判定、协议与 GAME_OVER 字段。
+
+---
+
+### [2026-12-30] #13 全局字体重放大 +2 与道具获得高亮、背景音乐与全页面背景音开关（C-06）
+
+**修改人：** liumq
+**修改类型：** 新增/修改
+**涉及文件：**
+- `src/bnb/client/ui/UiFonts.java` — 修改：在上一版 +1pt 基础上再统一 +2pt（累计 +3pt），新增 `TabbedPane.font`，放大按钮/输入框内边距
+- `src/bnb/client/ui/BoardRenderer.java` — 修改：除左下角玩家信息块（保持 13pt/16px 例外）外全部绘制字体 +2 并调整 HUD 位置/间距/右侧让位；新增玩家信息分段与拾取属性高亮绘制
+- `src/bnb/client/state/ClientGameState.java` — 修改：新增结构化 `PickupHighlight(playerId, itemType, arrivalTimeMs)`、2 秒窗口、重复获得覆盖重置、GAME_START 清理
+- `src/bnb/client/ui/ResultPanel.java` — 修改：标题 31pt、统计表行高 32、列宽调整
+- `src/bnb/client/ui/LobbyPanel.java`、`RoomPanel.java` — 修改：大厅表格行高 30、聊天区内边距放大
+- `src/bnb/client/ui/GameRulesPanel.java` — 修改：自定义字体再 +2、页签内容支持滚动
+- `src/bnb/client/ui/BackgroundMusic.java`、`BackgroundMusicPlayer.java`、`BackgroundMusicController.java`、`NoopBackgroundMusic.java` — 新增：纯 JDK 循环背景音乐、线性振幅音量（0.322/0.2975、200ms 淡入淡出）、全局开关/最后 5 秒降低音量
+- `src/bnb/client/ui/MainFrame.java` — 修改：顶部栏右侧全局背景音按钮（全页面可见、固定尺寸、不可抢焦点）、启动立即播放、STATE 最后 5 秒降低音量、对局结束/离开 GAME 恢复、关窗停止；主窗口最小 920×700 默认 1100×820
+- `music/summer_limited.wav`、`music/README.md` — 新增：桌面 MP3 离线转换为 16-bit PCM 单声道 22050Hz WAV（峰值归一化 1.0，约 11MB）；运行时不引用 MP3
+- `test/bnb/client/ui/PickupHighlightTest.java`、`BackgroundMusicTest.java` — 新增：道具高亮（P/B/S、自己/他人、2 秒边界、重复重置、字体不变、headless 绘制）与背景音乐（音量常量、默认播放、跨页面、开关、最后 5 秒降低/恢复、关窗停止、按钮不抢焦点、无文件不崩溃）
+- `test/bnb/client/ui/UiFontsTest.java`、`BoardRendererTest.java` — 修改：累计 +3pt、行高 30/32、最小窗口 920×700、左下角玩家信息块例外断言、HUD 字号 17/18
+- `test/AllTests.java`、`scripts/test.bat`、`scripts/test.sh` — 修改：注册 2 个新测试类
+- `scripts/package-release.sh`、`scripts/package-release.bat`、`docs/04-任务拆分/D-06-最终交付清单.md` — 修改：交付包包含 `music/summer_limited.wav` 与 `music/README.md`
+- `docs/02-设计说明/用户手册.md`、`docs/02-设计说明/设计说明.md`、`docs/05-接口约定.md`、`docs/04-任务拆分/D-02-人工联调清单.md`、`README.md`、`src/README.md`、`docs/项目进度.md`、`docs/log.md` — 修改：字号、道具高亮、背景音乐音量、全页面按钮说明；D-02 新增 M-21/M-22（结果留空待负责人填写）；D-01 测试计数与进度变更记录
+
+**修改内容：**
+1. 所有玩家可见文字在上一版实际字号基础上再统一 +2pt（累计 +3pt），同步调整按钮/输入框内边距、表格行高、聊天区边距与窗口最小尺寸；对局左下角玩家信息块保持上一版 13pt 字号与 16px 行距不变。
+2. 玩家获得道具且属性增加时，除左上角日志外在左下角仅对应“威力/水泡/速度”属性文字变红持续 2 秒；重复获得同属性从最新重新计时，满属性不增加不高亮；分段绘制而非整行变色。
+3. 新增纯 JDK 循环背景音乐 `music/summer_limited.wav` 与 `BackgroundMusicPlayer`，默认开启、跨页面持续播放、最后 5 秒降低音量不停止、离开最后 5 秒/对局结束恢复、关窗停止释放；滴声峰值 0.35 不变，背景音乐正常峰值 0.322（0.35×0.92）、最后 5 秒 0.2975（0.35×0.85），切换约 200ms 淡入淡出且不削波。
+4. 窗口顶部栏右侧全局背景音按钮（关闭背景音/开启背景音）覆盖登录/大厅/房间/规则页/对局/结算，固定位置尺寸、不抢键盘焦点；对局顶部网络状态为按钮让位。
+
+**注意事项：**
+- 对应任务：C-06（顺带 C-05/C-07/C-09 显示与文档同步）；不改变服务端协议与服务器逻辑，未实现 C-10，未修改 AI 会话记录；D-05 录屏与最终 v1.0 标签/压缩包未处理。
+- 背景音乐由桌面 MP3 通过本机已有的 pygame/SDL_mixer 离线转换为 WAV（未引入项目依赖，仓库不包含 MP3）；运行时仅读取 `music/summer_limited.wav`。
+
+**验证记录：**
+- `scripts/build.bat` / `scripts/build.sh`（`--release 17`）：JDK 25.0.4.1 编译成功；
+- `scripts/test.bat` / `scripts/test.sh`：全部通过；
+- `java -Dfile.encoding=UTF-8 -cp "out;out-test" AllTests`：执行 42 个入口，通过 42 个、失败 0 个；断言通过 6007 项、失败 0 项；
+- 新增测试：PickupHighlightTest 35 项、BackgroundMusicTest 62 项；UiFontsTest 44 项、BoardRendererTest 111 项等全部通过；
+- 背景音乐资源 WAV 峰值已归一化到 1.0（±32767）；`package-release --dry-run` 校验包含 `music/summer_limited.wav`。
+
+---
+
+### [2026-12-30] #12 实现赛前规则介绍并收口 D-03 文档、D-02 清单与 D-06 构建打包准备
+
+**修改人：** liumq
+**修改类型：** 新增/修改
+**涉及文件：**
+- `src/bnb/client/ui/GameRulesPanel.java` — 新增：赛前“游戏规则”卡片（3 个页签 + Java2D 自绘图形/循环动画 + “我已知晓” + 胜负说明，动画仅在真正可见时运行）
+- `src/bnb/client/ui/RoomPanel.java` — 修改：首次进入房间自动显示规则卡片，未确认前禁用准备/开始/聊天，确认后恢复；同一房间结算返回不重复，离开房间/加入新房间重新显示
+- `src/bnb/client/ui/MainFrame.java` — 修改：离开 ROOM/清理房间时关闭规则卡片并停止动画；窗口关闭停止规则动画
+- `src/bnb/client/ui/BoardRenderer.java` — 修改：HUD 底部操作说明统一为“方向键移动，空格放水泡”（常量 `HUD_HINT_TEXT`）
+- `src/bnb/client/state/InputState.java` — 修改：注释说明旧版字母键仅保留为不展示的兼容别名（映射不变）
+- `test/bnb/client/ui/GameRulesPanelTest.java` — 新增：规则页首次显示/阻止准备开始/确认恢复/结算返回不重复/离开再加入重显/道具上限 30% 初始值/文案不含旧字母键/headless 绘制与动画不泄漏
+- `test/bnb/client/ui/RoomPanelTest.java` — 修改：原有房间操作测试先点击规则页“我已知晓”
+- `test/AllTests.java`、`scripts/test.bat`、`scripts/test.sh` — 修改：注册 `GameRulesPanelTest`
+- `scripts/build.bat`、`scripts/build.sh` — 修改：javac 增加 `--release 17`（源码与测试）
+- `scripts/start-server.bat`、`scripts/start-client.bat` — 修改：删除“模块尚未实现”的过期提示
+- `scripts/package-release.sh`、`scripts/package-release.bat`、`docs/04-任务拆分/D-06-最终交付清单.md`、`.gitignore` — 新增/修改：最终打包清单与脚本（支持 `--dry-run`，排除 out/out-test/.idea/*.iml/临时文件；不创建 tag/zip）
+- `docs/02-设计说明/用户手册.md` — 重写升至 v1.0：按当前实现说明 JDK 17/25、`--release 17` 构建、测试与 AllTests、启动服务端与 2~4 客户端、完整流程、赛前规则页、方向键/空格操作、道具与上限、预警/剩余时间/提示音、结算赛果、15 秒返回、局域网联机、常见问题
+- `docs/02-设计说明/设计说明.md` — 修改：升至 v1.0，补充规则页/操作键位/显示优化/当前类职责，移除过时“待实现/待补充”与未实现 C-10 类名
+- `docs/04-任务拆分/03-客户端.md`、`02-服务端.md`、`04-联调测试与交付.md` — 修改：任务状态与 C-07 操作文案同步；D-03 标记完成、D-06 进行中
+- `docs/05-接口约定.md` — 修改：补充 C-05 赛前规则页与操作文案落地说明（无协议变更），D-01 测试类计数更新为 38 个测试类 + 2 个自测入口
+- `docs/04-任务拆分/D-02-人工联调清单.md` — 修改：新增人工用例 M-17~M-20（规则页、方向键/空格操作、剩余时间与提示音、爆炸预警），执行结果仍为空待负责人填写
+- `docs/项目进度.md` — 修改：修正 S-02~S-12、C-01~C-09、D-03 为已完成，C-10 标记取消（P2 可选），D-02/D-04/D-06 保持进行中、D-05 未开始；统计（已完成 27 / 进行中 3 / 未开始 1 / 取消 1）、里程碑与变更记录更新
+- `README.md`、`src/README.md` — 修改：更新当前状态、目录/文档索引、构建/测试/启动/操作说明与实际类清单（移除 UiTheme/SoundManager 等过期描述）
+- `docs/log.md` — 本日志 #12
+
+**修改内容：**
+1. 赛前规则介绍：玩家首次进入房间自动弹出规则卡片，3 个页签（移动 / 水泡炸弹 / 道具）均配 Java2D 自绘图形或循环动画；未点击“我已知晓”前准备/开始/聊天不可用；同一房间从结算返回不重复弹出，离开房间或加入新房间重新显示；规则页期间动画仅在真正可见时运行并在关闭/离开/窗口关闭时停止；不修改服务端协议、规则与 3 秒倒计时。
+2. 玩家可见操作文案统一为“方向键移动，空格放水泡”（规则页、HUD、用户手册等）；`InputState` 保留旧字母键兼容映射但不展示。
+3. D-03 文档、D-02 人工清单与项目状态收口；根 README、`src/README.md` 同步实际功能与类名。
+4. D-06 构建/打包预收口：构建脚本加入 `--release 17`，准备最终交付清单与 `package-release.*` 脚本并干跑校验；未创建 v1.0 标签、未生成最终 zip、未制作视频。
+
+**注意事项：**
+- 对应任务：C-05、C-06、C-07、D-02、D-03、D-06；本批不改变服务端游戏规则、消息类型、`STATE`/`GAME_OVER` 字段和服务器倒计时。
+- D-02 人工测试执行、D-04 个人主导清单确认、D-05 录屏、D-06 最终标签/压缩包仍由负责人完成；未伪造执行记录、未修改 AI 会话记录；未修改 `.idea`/`.iml`，未实现 C-10。
+
+**验证记录：**
+- `scripts/build.bat` / `scripts/build.sh`（`--release 17`）：JDK 25.0.4.1 编译成功；
+- `scripts/test.bat` / `scripts/test.sh`：全部通过；
+- `java -Dfile.encoding=UTF-8 -cp "out;out-test" AllTests`：执行 40 个入口，通过 40 个、失败 0 个；断言通过 5903 项、失败 0 项；
+- `bash scripts/package-release.sh --dry-run`：交付清单校验通过（排除 out/out-test/.idea/*.iml/临时文件），未生成 zip、未创建 tag。
+
+---
+
 ### [2026-12-30] #11 实现客户端显示优化：字号/结算赛果/水泡主人色与预警、阶段化时间提醒、提示音（C-06、C-07、C-08、C-09、D-01、D-04）
 
 **修改人：** liumq

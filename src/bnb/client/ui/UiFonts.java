@@ -8,15 +8,21 @@ import java.awt.Insets;
 /**
  * 客户端 UI 字体统一初始化（C-03 ~ C-09 全体 Swing 界面）。
  *
- * <p>在创建任何 Swing 组件之前调用 {@link #install()}：把 UIManager 中标签、按钮、输入框、表格、聊天区、
- * 列表、菜单与对话框等默认字体统一放大 {@link #FONT_DELTA}（+1pt），并同步放大按钮/输入框内边距，
- * 避免只改某一页字号。重复调用幂等（只执行一次）。{@link BoardRenderer} 的自定义绘制字体为固定字号，
- * 已在绘制处同步 +1。
+ * <p>在创建任何 Swing 组件之前调用 {@link #install()}：在上一版整体 +1pt 的基础上，本版再统一放大
+ * {@link #ADDITIONAL_DELTA}（+2pt），即相对 UIManager 初始默认字体累计 {@link #FONT_DELTA}（+3pt）；
+ * 覆盖标签、按钮、输入框、表格、聊天区、列表、页签、菜单与对话框等，并同步放大按钮/输入框内边距，
+ * 避免只改某一页字号。重复调用幂等（只执行一次）。{@link BoardRenderer}/{@link ResultPanel}/
+ * {@link GameRulesPanel} 的自定义绘制字体已在各自绘制处同步再 +2；对局左下角玩家信息块为唯一例外，
+ * 保持上一版字号与行距不变。
  */
 public final class UiFonts {
 
-    /** 所有 UI 默认字体统一放大字号（pt）。 */
-    public static final float FONT_DELTA = 1f;
+    /** 上一版已完成的 UI 默认字体放大（pt）。 */
+    public static final float PREVIOUS_FONT_DELTA = 1f;
+    /** 本版在现有实际字号基础上再统一放大的字号（pt）。 */
+    public static final float ADDITIONAL_DELTA = 2f;
+    /** 相对 UIManager 初始默认字体的累计放大字号（pt，= 1 + 2）。 */
+    public static final float FONT_DELTA = PREVIOUS_FONT_DELTA + ADDITIONAL_DELTA;
 
     /** 需要统一放大的 UIManager 字体键。 */
     private static final String[] FONT_KEYS = {
@@ -35,6 +41,7 @@ public final class UiFonts {
             "EditorPane.font",
             "Table.font",
             "TableHeader.font",
+            "TabbedPane.font",
             "Menu.font",
             "MenuItem.font",
             "CheckBoxMenuItem.font",
@@ -72,11 +79,11 @@ public final class UiFonts {
             }
             UIManager.put(key, enlarge(base));
         }
-        // 字号 +1 后适当增加按钮与输入框内边距，保证按钮高度与输入框高度不被裁切
-        UIManager.put("Button.margin", new Insets(5, 14, 5, 14));
-        UIManager.put("ToggleButton.margin", new Insets(5, 14, 5, 14));
-        UIManager.put("TextField.margin", new Insets(4, 6, 4, 6));
-        UIManager.put("PasswordField.margin", new Insets(4, 6, 4, 6));
+        // 字号再 +2 后适当增加按钮与输入框内边距，保证按钮高度与输入框高度不被裁切
+        UIManager.put("Button.margin", new Insets(7, 16, 7, 16));
+        UIManager.put("ToggleButton.margin", new Insets(7, 16, 7, 16));
+        UIManager.put("TextField.margin", new Insets(6, 8, 6, 8));
+        UIManager.put("PasswordField.margin", new Insets(6, 8, 6, 8));
         installed = true;
     }
 

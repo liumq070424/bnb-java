@@ -54,6 +54,9 @@ public final class AllTests {
             "bnb.client.ui.UiFontsTest",
             "bnb.client.ui.BoardRendererTest",
             "bnb.client.ui.GameBeepControllerTest",
+            "bnb.client.ui.GameRulesPanelTest",
+            "bnb.client.ui.PickupHighlightTest",
+            "bnb.client.ui.BackgroundMusicTest",
             "bnb.server.EndToEndFlowTest"
     };
 

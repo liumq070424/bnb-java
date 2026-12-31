@@ -4,16 +4,21 @@ import bnb.client.net.ClientListener;
 import bnb.client.net.GameClient;
 import bnb.client.state.ClientGameState;
 import bnb.client.state.InputState;
+import bnb.client.state.RenderFrame;
 import bnb.common.GameConfig;
 import bnb.common.Message;
 import bnb.common.MessageType;
 
+import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
+import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.GraphicsEnvironment;
+import java.awt.Insets;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
@@ -49,16 +54,24 @@ import java.util.logging.Logger;
  *   <li>{@code ERROR} → 按当前界面与 req 分发给对应面板显示中文文案，411 在房间/对局/结算阶段统一回大厅并请求列表。</li>
  * </ul>
  * 不适用当前界面的消息忽略并记录日志；每次切入界面前调用该面板的 {@code reset()}；面板单例复用不重复创建。
+ * 根容器顶部栏右侧为全页面可见的固定尺寸背景音开关按钮（不抢键盘焦点），由 {@link BackgroundMusicController}
+ * 控制默认开启循环播放、最后 5 秒降低音量、对局结束恢复与窗口关闭停止释放。
  *
  * <p>为便于不依赖真实显示的状态机测试，提供 {@link #MainFrame(GameClient, boolean)} 等构造器：
  * {@code windowed=false} 时不创建 JFrame，仅创建 CardLayout 容器与面板。
  */
 public class MainFrame implements ClientListener {
 
-    /** 字号整体放大后主窗口最小尺寸（宽）。 */
-    public static final int MIN_WINDOW_WIDTH = 840;
-    /** 字号整体放大后主窗口最小尺寸（高）。 */
-    public static final int MIN_WINDOW_HEIGHT = 640;
+    /** 字号整体再 +2 并加入全局背景音按钮后主窗口最小尺寸（宽）。 */
+    public static final int MIN_WINDOW_WIDTH = 920;
+    /** 字号整体再 +2 并加入全局背景音按钮后主窗口最小尺寸（高）。 */
+    public static final int MIN_WINDOW_HEIGHT = 700;
+    /** 全局背景音按钮固定尺寸（所有页面一致）。 */
+    public static final int MUSIC_BUTTON_WIDTH = 160;
+    public static final int MUSIC_BUTTON_HEIGHT = 42;
+    /** 背景音按钮文案。 */
+    public static final String MUSIC_ON_TEXT = "关闭背景音";
+    public static final String MUSIC_OFF_TEXT = "开启背景音";
 
     private static final Logger LOGGER = Logger.getLogger(MainFrame.class.getName());
 
@@ -86,6 +99,9 @@ public class MainFrame implements ClientListener {
     /** 卡片容器与布局。 */
     private final JPanel cardPanel;
     private final CardLayout cardLayout;
+    /** 根容器：顶部全局背景音按钮栏 + 中央页面卡片。 */
+    private final JPanel rootPanel;
+    private final JButton musicButton;
 
     /** 五个单例界面（按 Screen 索引）。 */
     private final Map<Screen, ClientPanel> panels = new EnumMap<>(Screen.class);
@@ -98,6 +114,7 @@ public class MainFrame implements ClientListener {
     private final GamePanel gamePanel;
     private final ResultPanel resultPanel;
     private final GameBeepController beepController;
+    private final BackgroundMusicController musicController;
 
     /** 当前界面（启动前为 null）。 */
     private Screen currentScreen;
@@ -188,8 +205,25 @@ public class MainFrame implements ClientListener {
      */
     public MainFrame(GameClient gameClient, String defaultHost, int defaultPort, boolean windowed,
                      BeepSink beepSink) {
+        this(gameClient, defaultHost, defaultPort, windowed, beepSink, defaultBackgroundMusic(windowed));
+    }
+
+    /**
+     * 创建主界面（可注入提示音与背景音乐播放器；测试注入记录桩/假播放器，不打开真实音频设备）。
+     *
+     * @param gameClient     网络层客户端（不能为 null）
+     * @param defaultHost    登录界面默认 host
+     * @param defaultPort    登录界面默认 port
+     * @param windowed       true 创建 JFrame；false 仅创建容器与面板（测试/headless 用）
+     * @param beepSink       最后 5 秒提示音播放器（null 时使用 {@link SynthBeepSink}）
+     * @param backgroundMusic 背景音乐播放器（null 时使用 {@link NoopBackgroundMusic}）
+     */
+    public MainFrame(GameClient gameClient, String defaultHost, int defaultPort, boolean windowed,
+                     BeepSink beepSink, BackgroundMusic backgroundMusic) {
         UiFonts.install();
         this.beepController = new GameBeepController(beepSink == null ? new SynthBeepSink() : beepSink);
+        this.musicController = new BackgroundMusicController(
+                backgroundMusic == null ? new NoopBackgroundMusic() : backgroundMusic);
         this.gameClient = Objects.requireNonNull(gameClient, "gameClient");
         this.cardLayout = new CardLayout();
         this.cardPanel = new JPanel(cardLayout);
@@ -210,14 +244,28 @@ public class MainFrame implements ClientListener {
         putPanel(Screen.GAME, gamePanel);
         putPanel(Screen.RESULT, resultPanel);
 
+        // 全局背景音开关按钮：固定尺寸、不抢键盘焦点；置于所有页面之上（顶部栏右侧，不与页面内容/HUD 重叠）
+        this.musicButton = new JButton();
+        this.musicButton.setFocusable(false);
+        this.musicButton.setRequestFocusEnabled(false);
+        this.musicButton.setPreferredSize(new Dimension(MUSIC_BUTTON_WIDTH, MUSIC_BUTTON_HEIGHT));
+        this.musicButton.setMargin(new Insets(6, 12, 6, 12));
+        this.musicButton.addActionListener(e -> onMusicToggleClicked());
+        this.rootPanel = new JPanel(new BorderLayout());
+        JPanel topBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 4));
+        topBar.add(musicButton);
+        rootPanel.add(topBar, BorderLayout.NORTH);
+        rootPanel.add(cardPanel, BorderLayout.CENTER);
+        updateMusicButtonText();
+
         boolean createFrame = windowed && !GraphicsEnvironment.isHeadless();
         if (createFrame) {
             JFrame f = new JFrame("泡泡堂");
             f.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
             f.setMinimumSize(new Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT));
-            f.setSize(1000, 760);
+            f.setSize(1100, 820);
             f.setLocationRelativeTo(null);
-            f.setContentPane(cardPanel);
+            f.setContentPane(rootPanel);
             f.addWindowListener(new WindowAdapter() {
                 @Override
                 public void windowClosing(WindowEvent e) {
@@ -232,6 +280,24 @@ public class MainFrame implements ClientListener {
             }
         }
         switchTo(Screen.LOGIN);
+        // 主窗口创建完成后立即开始循环播放背景音乐（默认开启，跨页面持续播放）
+        musicController.start();
+    }
+
+    private static BackgroundMusic defaultBackgroundMusic(boolean windowed) {
+        if (windowed && !GraphicsEnvironment.isHeadless()) {
+            return new BackgroundMusicPlayer();
+        }
+        return new NoopBackgroundMusic();
+    }
+
+    private void onMusicToggleClicked() {
+        musicController.toggle();
+        updateMusicButtonText();
+    }
+
+    private void updateMusicButtonText() {
+        musicButton.setText(musicController.isEnabled() ? MUSIC_ON_TEXT : MUSIC_OFF_TEXT);
     }
 
     private void putPanel(Screen screen, ClientPanel panel) {
@@ -262,7 +328,9 @@ public class MainFrame implements ClientListener {
         gameState.stop();
         inputState.setActive(false);
         beepController.stop();
+        musicController.stop();
         resultPanel.onLeave();
+        roomPanel.onLeave();
         lobbyPanel.onLeave();
         loginPanel.cancelPending();
         gameClient.close("WINDOW_CLOSED");
@@ -378,6 +446,21 @@ public class MainFrame implements ClientListener {
     /** 返回最后 5 秒提示音控制器（测试观测）。 */
     public GameBeepController getBeepController() {
         return beepController;
+    }
+
+    /** 返回全局背景音开关按钮（所有页面可见，固定尺寸、不可获得键盘焦点）。 */
+    public JButton getMusicButton() {
+        return musicButton;
+    }
+
+    /** 返回背景音乐控制器（测试观测）。 */
+    public BackgroundMusicController getMusicController() {
+        return musicController;
+    }
+
+    /** 返回包含顶部背景音按钮栏与页面卡片的根容器（测试观测）。 */
+    public JPanel getRootPanel() {
+        return rootPanel;
     }
 
     /** 网络层当前是否已连接（供 LoginPanel 判断是否直接发送 LOGIN）。 */
@@ -667,7 +750,10 @@ public class MainFrame implements ClientListener {
         gameState.onMessage(msg);
         inputState.onSnapshot();
         // 提示音判断与绘制分离：只根据最新快照的显示秒数变化触发（同一秒去重由控制器负责）
-        beepController.onFrame(gameState.getLatestSnapshot());
+        RenderFrame latest = gameState.getLatestSnapshot();
+        beepController.onFrame(latest);
+        // 最后 5 秒（显示秒数 5~1、仅 PLAYING）降低背景音乐音量，不停止
+        musicController.setDucked(BoardRenderer.hudTimeStage(latest) == BoardRenderer.HudTimeStage.FINAL_FIVE);
     }
 
     private void handleGameStart(Message msg) {
@@ -688,6 +774,7 @@ public class MainFrame implements ClientListener {
         gameState.setIdToName(idToName);
         gameState.onMessage(msg); // GAME_START：清零全部缓冲/特效/日志/计时状态并停表
         beepController.resetForGame();
+        musicController.setDucked(false);
         switchTo(Screen.GAME);
         inputState.reset();
         inputState.setActive(true);
@@ -714,6 +801,7 @@ public class MainFrame implements ClientListener {
         gameState.onMessage(msg); // GAME_OVER：先停止渲染 Timer 并保留最后状态
         inputState.setActive(false);
         beepController.stop();
+        musicController.setDucked(false);
         // 将结果数据与当前 playerId/idToName 一并交给 ResultPanel，再切到 RESULT
         resultPanel.setResult(gameOverReason, winnerId, stats, playerId, idToName);
         switchTo(Screen.RESULT);
@@ -845,6 +933,10 @@ public class MainFrame implements ClientListener {
             gameState.stop();
             inputState.setActive(false);
             beepController.stop();
+            musicController.setDucked(false);
+        }
+        if (currentScreen == Screen.ROOM && screen != Screen.ROOM) {
+            roomPanel.onLeave();
         }
         if (currentScreen == Screen.RESULT && screen != Screen.RESULT) {
             resultPanel.onLeave();
@@ -892,6 +984,7 @@ public class MainFrame implements ClientListener {
 
     /** 清空当前房间相关状态。 */
     private void clearRoomState() {
+        roomPanel.onRoomLeft();
         roomId = 0;
         roomName = "";
         hostId = 0;

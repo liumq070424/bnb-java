@@ -13,6 +13,7 @@ import javax.swing.text.AttributeSet;
 import javax.swing.text.BadLocationException;
 import javax.swing.text.DocumentFilter;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.util.List;
@@ -23,6 +24,8 @@ import java.util.List;
  * <p>顶部显示“房间：房间名（#房间号）”；固定 4 个玩家槽位按 members 顺序显示昵称、房主标记与准备状态，
  * 空槽位显示“等待加入…”。房主显示“开始游戏”并仅在人数 ≥2 且所有非房主已准备时可用（否则在提示区显示原因）；
  * 非房主显示“准备/取消准备”按钮，点击只发送 READY 并等待服务器 ROOM_UPDATE（不做乐观更新）。
+ * 首次进入房间时自动显示赛前“游戏规则”卡片（{@link GameRulesPanel}），必须点击“我已知晓”后才可准备/开始；
+ * 同一房间从结算返回不重复弹出，离开房间或加入新房间重新显示。
  * 聊天区只读显示历史“[昵称] 内容”，输入过滤/拒绝 {@code |} 与控制字符并限制 100 字符，发送后清空输入框，
  * 不在本地回显，只在收到服务端 CHAT 广播后追加一次。面板不直接注册 ClientListener。
  */
@@ -40,6 +43,9 @@ public class RoomPanel extends ClientPanel {
     private final JButton sendButton = new JButton("发送");
     private final JTextArea chatArea = new JTextArea();
     private final JTextField chatInput = new JTextField(24);
+    private final CardLayout contentLayout = new CardLayout();
+    private final JPanel contentCards = new JPanel(contentLayout);
+    private final GameRulesPanel rulesPanel = new GameRulesPanel();
 
     private int roomId = 0;
     private String roomName = "";
@@ -48,6 +54,10 @@ public class RoomPanel extends ClientPanel {
     private List<MainFrame.RoomPlayer> players = List.of();
     private boolean selfReady = false;
     private boolean leavePending = false;
+    /** 已确认规则介绍的房间号（同一房间从结算返回不重复弹出；离开房间时清零）。 */
+    private int rulesAcknowledgedRoomId = 0;
+    /** 规则介绍卡片当前是否显示。 */
+    private boolean rulesVisible = false;
 
     /**
      * 创建房间界面。
@@ -55,10 +65,11 @@ public class RoomPanel extends ClientPanel {
      * @param mainFrame 主框架（房间数据与操作均经 MainFrame）
      */
     public RoomPanel(MainFrame mainFrame) {
-        super(new BorderLayout(8, 8));
+        super(new BorderLayout());
         this.mainFrame = mainFrame;
+        JPanel base = new JPanel(new BorderLayout(8, 8));
 
-        add(headerLabel, BorderLayout.NORTH);
+        base.add(headerLabel, BorderLayout.NORTH);
 
         JPanel center = new JPanel(new BorderLayout(4, 4));
         JPanel slotsPanel = new JPanel(new GridLayout(GameConfig.MAX_PLAYERS_PER_ROOM, 1, 4, 4));
@@ -71,9 +82,9 @@ public class RoomPanel extends ClientPanel {
         chatArea.setLineWrap(true);
         chatArea.setWrapStyleWord(true);
         // 字号 +1 后增加聊天区内边距，保证多行聊天行距与可读性
-        chatArea.setMargin(new java.awt.Insets(6, 8, 6, 8));
+        chatArea.setMargin(new java.awt.Insets(8, 10, 8, 10));
         center.add(new JScrollPane(chatArea), BorderLayout.CENTER);
-        add(center, BorderLayout.CENTER);
+        base.add(center, BorderLayout.CENTER);
 
         JPanel south = new JPanel(new BorderLayout(4, 4));
         JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.CENTER));
@@ -91,7 +102,13 @@ public class RoomPanel extends ClientPanel {
         chatRow.add(chatInput, BorderLayout.CENTER);
         chatRow.add(sendButton, BorderLayout.EAST);
         south.add(chatRow, BorderLayout.SOUTH);
-        add(south, BorderLayout.SOUTH);
+        base.add(south, BorderLayout.SOUTH);
+
+        rulesPanel.setOnAcknowledged(this::onRulesAcknowledged);
+        contentCards.add(base, "room");
+        contentCards.add(rulesPanel, "rules");
+        add(contentCards, BorderLayout.CENTER);
+        contentLayout.show(contentCards, "room");
 
         ((AbstractDocument) chatInput.getDocument())
                 .setDocumentFilter(new ChatInputDocumentFilter(GameConfig.MAX_CHAT_LENGTH));
@@ -140,6 +157,13 @@ public class RoomPanel extends ClientPanel {
         }
         MainFrame.RoomPlayer self = findPlayer(this.players, selfId);
         selfReady = self != null && self.ready();
+        if (roomId != 0 && rulesAcknowledgedRoomId != roomId) {
+            if (!rulesVisible) {
+                showRulesForCurrentRoom();
+            }
+        } else if (rulesVisible) {
+            hideRules();
+        }
         applyControls();
     }
 
@@ -160,6 +184,7 @@ public class RoomPanel extends ClientPanel {
 
     private void applyControls() {
         boolean isHost = selfId != 0 && hostId == selfId;
+        boolean rulesOpen = rulesVisible;
         if (isHost) {
             startButton.setVisible(true);
             readyButton.setVisible(false);
@@ -171,9 +196,11 @@ public class RoomPanel extends ClientPanel {
                     break;
                 }
             }
-            boolean canStart = count >= GameConfig.MIN_PLAYERS_TO_START && allOthersReady;
+            boolean canStart = !rulesOpen && count >= GameConfig.MIN_PLAYERS_TO_START && allOthersReady;
             startButton.setEnabled(canStart);
-            if (count < GameConfig.MIN_PLAYERS_TO_START) {
+            if (rulesOpen) {
+                hintLabel.setText("请先阅读并确认游戏规则");
+            } else if (count < GameConfig.MIN_PLAYERS_TO_START) {
                 hintLabel.setText("至少需要 2 名玩家");
             } else if (!allOthersReady) {
                 hintLabel.setText("还有玩家未准备");
@@ -184,19 +211,65 @@ public class RoomPanel extends ClientPanel {
             startButton.setVisible(false);
             readyButton.setVisible(true);
             readyButton.setText(selfReady ? "取消准备" : "准备");
-            readyButton.setEnabled(true);
-            hintLabel.setText("");
+            readyButton.setEnabled(!rulesOpen);
+            hintLabel.setText(rulesOpen ? "请先阅读并确认游戏规则" : "");
         }
         leaveButton.setVisible(true);
         leaveButton.setEnabled(!leavePending);
-        sendButton.setEnabled(true);
+        sendButton.setEnabled(!rulesOpen);
+        chatInput.setEnabled(!rulesOpen);
+    }
+
+    // ==================== 赛前规则介绍 ====================
+
+    private void showRulesForCurrentRoom() {
+        rulesVisible = true;
+        contentLayout.show(contentCards, "rules");
+        rulesPanel.showRules();
+        applyControls();
+    }
+
+    private void hideRules() {
+        rulesPanel.hideRules();
+        rulesVisible = false;
+        contentLayout.show(contentCards, "room");
+    }
+
+    private void onRulesAcknowledged() {
+        if (!rulesVisible) {
+            return;
+        }
+        rulesAcknowledgedRoomId = roomId;
+        hideRules();
+        applyControls();
+    }
+
+    /** 离开房间（ROOM_LEFT / 411 / 回大厅 / 断线）：清除规则确认状态并停止动画，加入新房间时重新显示。 */
+    public void onRoomLeft() {
+        rulesAcknowledgedRoomId = 0;
+        hideRules();
+    }
+
+    /** 离开房间界面（切入 GAME 等）：仅关闭规则卡片并停止动画，不清除已确认房间号（结算返回不重复显示）。 */
+    public void onLeave() {
+        hideRules();
+    }
+
+    /** 规则介绍卡片当前是否显示（测试观测）。 */
+    public boolean isRulesVisible() {
+        return rulesVisible;
+    }
+
+    /** 返回规则介绍卡片（测试观测/点击“我已知晓”）。 */
+    public GameRulesPanel getRulesPanel() {
+        return rulesPanel;
     }
 
     // ==================== 用户操作 ====================
 
     /** 非房主切换准备：只发送 READY|1/0，等待服务器 ROOM_UPDATE 更新界面（不乐观更新）。 */
     public void submitReady() {
-        if (!readyButton.isVisible() || !readyButton.isEnabled()) {
+        if (rulesVisible || !readyButton.isVisible() || !readyButton.isEnabled()) {
             return;
         }
         mainFrame.sendReady(!selfReady);
@@ -204,7 +277,7 @@ public class RoomPanel extends ClientPanel {
 
     /** 房主开始游戏（按钮不可用时忽略）。 */
     public void submitStart() {
-        if (!startButton.isVisible() || !startButton.isEnabled()) {
+        if (rulesVisible || !startButton.isVisible() || !startButton.isEnabled()) {
             return;
         }
         mainFrame.sendStartGame();
@@ -222,6 +295,9 @@ public class RoomPanel extends ClientPanel {
 
     /** 发送聊天：本地校验合法后发送 CHAT 并清空输入框（不在本地回显）。 */
     public void submitChat() {
+        if (rulesVisible) {
+            return;
+        }
         String text = chatInput.getText();
         if (!isValidChatText(text)) {
             showMessage("消息内容不合法或超过 100 字");
@@ -285,6 +361,10 @@ public class RoomPanel extends ClientPanel {
         leaveButton.setVisible(true);
         leaveButton.setEnabled(true);
         sendButton.setEnabled(true);
+        chatInput.setEnabled(true);
+        rulesVisible = false;
+        rulesPanel.hideRules();
+        contentLayout.show(contentCards, "room");
     }
 
     @Override

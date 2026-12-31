@@ -187,12 +187,12 @@ public final class BoardRendererTest {
                         && BoardRenderer.hudTimeStage(frame(1, RenderFrame.PHASE_PLAYING, 6000, true, false))
                         == BoardRenderer.HudTimeStage.BLINK, "");
 
-        // 字号：正常 15；BLINK/FINAL 固定 16，不随时间摆动
-        assertEquals(">30 秒字号 15", 15, BoardRenderer.hudTimeFontSize(f30001));
-        assertEquals("30 秒字号固定 16（不再持续摆动）", 16, BoardRenderer.hudTimeFontSize(f30000));
-        assertEquals("6 秒字号固定 16", 16, BoardRenderer.hudTimeFontSize(f6000));
-        assertEquals("5 秒字号固定 16", 16, BoardRenderer.hudTimeFontSize(f5000));
-        assertEquals("1 秒字号固定 16", 16, BoardRenderer.hudTimeFontSize(f1000));
+        // 字号：本版再 +2 → 正常 17；BLINK/FINAL 固定 18，不随时间摆动
+        assertEquals(">30 秒字号 17", 17, BoardRenderer.hudTimeFontSize(f30001));
+        assertEquals("30 秒字号固定 18（不再持续摆动）", 18, BoardRenderer.hudTimeFontSize(f30000));
+        assertEquals("6 秒字号固定 18", 18, BoardRenderer.hudTimeFontSize(f6000));
+        assertEquals("5 秒字号固定 18", 18, BoardRenderer.hudTimeFontSize(f5000));
+        assertEquals("1 秒字号固定 18", 18, BoardRenderer.hudTimeFontSize(f1000));
         assertEquals(">30 秒白色", Color.WHITE, BoardRenderer.hudTimeColor(f30001));
         check("30 秒红色", BoardRenderer.hudTimeColor(f30000).equals(new Color(255, 72, 72)), "");
         check("5 秒红色", BoardRenderer.hudTimeColor(f5000).equals(new Color(255, 72, 72)), "");

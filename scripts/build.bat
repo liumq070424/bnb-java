@@ -42,14 +42,14 @@ for /r test %%f in (*.java) do (
 )
 
 rem Compile src -> out
-javac -encoding UTF-8 -d out @"%SRC_LIST%"
+javac --release 17 -encoding UTF-8 -d out @"%SRC_LIST%"
 if errorlevel 1 (
   echo [ERROR] Failed to compile src.
   exit /b 1
 )
 
 rem Compile test -> out-test
-javac -encoding UTF-8 -cp out -d out-test @"%TST_LIST%"
+javac --release 17 -encoding UTF-8 -cp out -d out-test @"%TST_LIST%"
 if errorlevel 1 (
   echo [ERROR] Failed to compile test.
   exit /b 1

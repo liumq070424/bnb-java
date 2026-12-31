@@ -28,6 +28,8 @@ import java.util.Map;
  *
  * <p>仅读取 {@link ClientGameState}、{@link RenderFrame} 与 {@link Effect}/日志数据，不修改状态、不访问网络。
  * 棋盘 15×40=600 宽、13×40=520 高居中；绘制顺序：背景地砖→道具→软箱→硬墙→水泡爆炸范围预警→水泡→玩家→水柱→特效→HUD。
+ * 本版除左下角玩家信息块（保持 13pt/16px 例外）外全部绘制字体再 +2；左下角按 {@link ClientGameState.PickupHighlight}
+ * 分段绘制，仅对应属性文字红色高亮 2 秒；顶部右侧网络状态为全局背景音按钮让位。
  */
 public final class BoardRenderer {
 
@@ -43,8 +45,18 @@ public final class BoardRenderer {
     public static final long LOW_TIME_BLINK_PERIOD_MS = 500L;
     /** 5~1 秒阶段每次进入新整秒的数字弹跳时长（毫秒）。 */
     public static final long FINAL_FIVE_BOUNCE_MS = 250L;
-    /** 顶部剩余时间 HUD 正常字号（已整体 +1）。 */
-    public static final int HUD_TIME_FONT_SIZE = 15;
+    /** 顶部剩余时间 HUD 正常字号（本版在上一版 +1 基础上再 +2）。 */
+    public static final int HUD_TIME_FONT_SIZE = 17;
+    /** 对局顶部右侧为全局背景音按钮让出的宽度（像素）。 */
+    public static final int HUD_RIGHT_RESERVED_WIDTH = 170;
+    /** 左下角玩家信息块字号（唯一例外：保持上一版 13pt，不随全局再放大）。 */
+    public static final int PLAYER_INFO_FONT_SIZE = 13;
+    /** 左下角玩家信息块行距（唯一例外：保持上一版 16px）。 */
+    public static final int PLAYER_INFO_LINE_HEIGHT = 16;
+    /** HUD 底部常驻操作说明（玩家可见文案，不出现隐藏兼容键位）。 */
+    public static final String HUD_HINT_TEXT = "方向键移动、空格放水泡";
+    /** 拾取道具后属性文字高亮颜色。 */
+    public static final Color PICKUP_HIGHLIGHT_COLOR = new Color(255, 80, 80);
 
     private static final Color BG_COLOR = new Color(26, 34, 48);
     private static final Color TILE_LIGHT = new Color(222, 230, 238);
@@ -282,6 +294,61 @@ public final class BoardRenderer {
         return new Color(c.getRed(), c.getGreen(), c.getBlue(), a);
     }
 
+    // ==================== 左下角玩家信息分段与拾取高亮（可单测） ====================
+
+    /**
+     * 左下角玩家信息行中的绘制分段。
+     *
+     * @param text          分段文本
+     * @param highlightType 高亮属性类型（威力/水泡/速度）；null 表示始终使用基础色
+     */
+    public record PlayerInfoSegment(String text, bnb.common.ItemType highlightType) {
+    }
+
+    /**
+     * 将玩家信息行拆分为分段（保持原有完整文本不变），仅属性分段携带对应 {@link bnb.common.ItemType}，
+     * 用于只把对应的“威力 x / 水泡 x / 速度 x”变红而不整行变色。
+     *
+     * @param name 玩家昵称（不含“(你)”）
+     * @param self 是否自己
+     * @param p    玩家快照
+     * @return 分段列表
+     */
+    public static List<PlayerInfoSegment> playerInfoSegments(String name, boolean self, RenderFrame.Player p) {
+        List<PlayerInfoSegment> segments = new ArrayList<>();
+        segments.add(new PlayerInfoSegment(name + (self ? " (你)" : ""), null));
+        segments.add(new PlayerInfoSegment(" · " + (p.alive() ? "存活" : "阵亡") + " · ", null));
+        segments.add(new PlayerInfoSegment("威力 " + p.power(), bnb.common.ItemType.POWER));
+        segments.add(new PlayerInfoSegment(" · ", null));
+        segments.add(new PlayerInfoSegment("水泡 " + p.maxBombs(), bnb.common.ItemType.BOMB));
+        segments.add(new PlayerInfoSegment(" · ", null));
+        segments.add(new PlayerInfoSegment("速度 " + p.speed(), bnb.common.ItemType.SPEED));
+        segments.add(new PlayerInfoSegment(" · 击杀 " + p.kills(), null));
+        return segments;
+    }
+
+    /**
+     * 指定玩家的指定属性当前是否处于 2 秒拾取高亮窗口内。
+     *
+     * @param highlights 结构化拾取高亮列表
+     * @param playerId   玩家编号
+     * @param type       属性类型
+     * @param nowMs      当前时间（毫秒）
+     * @return 是否高亮
+     */
+    public static boolean isPickupHighlighted(List<ClientGameState.PickupHighlight> highlights,
+                                              int playerId, bnb.common.ItemType type, long nowMs) {
+        if (highlights == null || type == null) {
+            return false;
+        }
+        for (ClientGameState.PickupHighlight h : highlights) {
+            if (h.playerId() == playerId && h.itemType() == type && h.isActive(nowMs)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // ==================== 爆炸范围预警（可单测） ====================
 
     /**
@@ -448,7 +515,7 @@ public final class BoardRenderer {
             g2.setColor(Color.WHITE);
             g2.setStroke(new BasicStroke(2f));
             g2.drawOval(cx - r, cy - r, r * 2, r * 2);
-            g2.setFont(uiFont(Font.BOLD, 14));
+            g2.setFont(uiFont(Font.BOLD, 16));
             String code = String.valueOf(item.type().getCode());
             int tw = g2.getFontMetrics().stringWidth(code);
             int th = g2.getFontMetrics().getAscent();
@@ -649,7 +716,7 @@ public final class BoardRenderer {
         String labelText = "剩余时间 ";
         String digitsText = syncing ? "--:--" : formatHudTime(frame.getRemainMs());
         int timeX = 12;
-        int timeBaseline = 22;
+        int timeBaseline = 26;
         g2.setColor(timeColor);
         g2.drawString(labelText, timeX, timeBaseline);
         int digitsX = timeX + g2.getFontMetrics().stringWidth(labelText);
@@ -673,8 +740,8 @@ public final class BoardRenderer {
             g2.drawString(digitsText, digitsX, timeBaseline);
         }
 
-        // 顶部右侧：同步/网络状态
-        g2.setFont(uiFont(Font.PLAIN, 15));
+        // 顶部右侧：同步/网络状态（为全局背景音按钮让位）
+        g2.setFont(uiFont(Font.PLAIN, 17));
         String netText;
         if (syncing) {
             netText = "正在同步…";
@@ -685,36 +752,42 @@ public final class BoardRenderer {
         }
         int netWidth = g2.getFontMetrics().stringWidth(netText);
         g2.setColor(frame != null && frame.isNetworkDelay() ? new Color(255, 190, 80) : new Color(200, 230, 200));
-        g2.drawString(netText, Math.max(12, width - netWidth - 12), 22);
+        int netRight = width - HUD_RIGHT_RESERVED_WIDTH;
+        g2.drawString(netText, Math.max(12, netRight - netWidth), 26);
 
-        // 底部玩家信息（昵称 · 状态 · 属性）
-        g2.setFont(uiFont(Font.PLAIN, 13));
+        // 底部玩家信息（昵称 · 状态 · 属性）：字号与行距保持上一版不变；仅拾取对应属性分段变红 2 秒
+        g2.setFont(uiFont(Font.PLAIN, PLAYER_INFO_FONT_SIZE));
         if (!syncing) {
             List<RenderFrame.Player> players = frame.getPlayers();
-            int lineHeight = 16;
+            int lineHeight = PLAYER_INFO_LINE_HEIGHT;
             int baseY = height - 32 - Math.max(0, players.size() - 1) * lineHeight;
+            List<ClientGameState.PickupHighlight> highlights = state.getPickupHighlights();
             for (int i = 0; i < players.size(); i++) {
                 RenderFrame.Player p = players.get(i);
-                String name = state.getName(p.id()) + (p.id() == state.getSelfId() ? " (你)" : "");
-                String line = name + " · " + (p.alive() ? "存活" : "阵亡")
-                        + " · 威力 " + p.power() + " · 水泡 " + p.maxBombs()
-                        + " · 速度 " + p.speed() + " · 击杀 " + p.kills();
-                g2.setColor(p.alive() ? Color.WHITE : new Color(180, 184, 190));
-                g2.drawString(line, 12, baseY + i * lineHeight);
+                Color baseColor = p.alive() ? Color.WHITE : new Color(180, 184, 190);
+                int x = 12;
+                int y = baseY + i * lineHeight;
+                for (PlayerInfoSegment segment : playerInfoSegments(state.getName(p.id()), p.id() == state.getSelfId(), p)) {
+                    boolean highlighted = segment.highlightType() != null
+                            && isPickupHighlighted(highlights, p.id(), segment.highlightType(), nowMs);
+                    g2.setColor(highlighted ? PICKUP_HIGHLIGHT_COLOR : baseColor);
+                    g2.drawString(segment.text(), x, y);
+                    x += g2.getFontMetrics().stringWidth(segment.text());
+                }
             }
         }
 
         // 最底部常驻操作说明
-        g2.setFont(uiFont(Font.PLAIN, 14));
-        String hint = "方向键/WASD 移动，空格/J 放水泡";
+        g2.setFont(uiFont(Font.PLAIN, 16));
+        String hint = HUD_HINT_TEXT;
         int hintWidth = g2.getFontMetrics().stringWidth(hint);
         g2.setColor(new Color(220, 228, 238));
-        g2.drawString(hint, Math.max(8, (width - hintWidth) / 2), height - 8);
+        g2.drawString(hint, Math.max(8, (width - hintWidth) / 2), height - 10);
 
         // 事件日志（HUD 角落，数秒后淡出）
         if (logs != null && !logs.isEmpty()) {
-            g2.setFont(uiFont(Font.PLAIN, 14));
-            int y = 46;
+            g2.setFont(uiFont(Font.PLAIN, 16));
+            int y = 56;
             for (int i = logs.size() - 1; i >= Math.max(0, logs.size() - 5); i--) {
                 ClientGameState.EventLog log = logs.get(i);
                 float alpha = log.getAlpha(nowMs);
@@ -726,27 +799,27 @@ public final class BoardRenderer {
                 g2.setColor(new Color(255, 244, 200));
                 g2.drawString(log.getText(), 12, y);
                 g2.setComposite(old);
-                y += 18;
+                y += 20;
             }
         }
 
         // 中央提示：倒计时 3/2/1、“开始！”约 500ms、同步中/phase=2
         if (syncing || frame.getPhase() == RenderFrame.PHASE_OVER) {
-            drawCenterText(g2, "正在同步…", boardX, boardY, width, height, 31, new Color(230, 236, 244, 210));
+            drawCenterText(g2, "正在同步…", boardX, boardY, width, height, 33, new Color(230, 236, 244, 210));
         } else if (frame.getPhase() == RenderFrame.PHASE_COUNTDOWN) {
             if (frame.getPlayStartedAtMs() >= 0 && nowMs - frame.getPlayStartedAtMs() <= 500) {
-                drawCenterText(g2, "开始！", boardX, boardY, width, height, 45, new Color(255, 240, 160));
+                drawCenterText(g2, "开始！", boardX, boardY, width, height, 47, new Color(255, 240, 160));
             } else {
                 int sec = (int) Math.ceil(Math.max(0, frame.getRemainMs()) / 1000.0);
                 if (sec < 1) {
                     sec = 1;
                 }
-                drawCenterText(g2, String.valueOf(sec), boardX, boardY, width, height, 73, Color.WHITE);
+                drawCenterText(g2, String.valueOf(sec), boardX, boardY, width, height, 75, Color.WHITE);
             }
         } else if (frame.getPhase() == RenderFrame.PHASE_PLAYING) {
             if (frame.getPlayStartedAtMs() >= 0 && nowMs - frame.getPlayStartedAtMs() >= 0
                     && nowMs - frame.getPlayStartedAtMs() <= 500) {
-                drawCenterText(g2, "开始！", boardX, boardY, width, height, 45, new Color(255, 240, 160));
+                drawCenterText(g2, "开始！", boardX, boardY, width, height, 47, new Color(255, 240, 160));
             }
         }
     }
