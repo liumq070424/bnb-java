@@ -51,6 +51,7 @@ public final class RoomPanelTest {
             frame.setNickname("alice");
             frame.onMessage(new Message(MessageType.LOGIN_OK, "7"));
             frame.onMessage(new Message(MessageType.ROOM_JOINED, "1", "roomA", "7", "7:alice:0"));
+            acknowledgeRules(frame);
         });
         edtRun(() -> {
             RoomPanel room = frame.getRoomPanel();
@@ -110,6 +111,7 @@ public final class RoomPanelTest {
             frame.onMessage(new Message(MessageType.LOGIN_OK, "8"));
             frame.onMessage(new Message(MessageType.ROOM_JOINED, "1", "roomA", "7",
                     "7:alice:0;8:bob:0"));
+            acknowledgeRules(frame);
         });
         edtRun(() -> {
             RoomPanel room = frame.getRoomPanel();
@@ -162,6 +164,7 @@ public final class RoomPanelTest {
             frame.setNickname("alice");
             frame.onMessage(new Message(MessageType.LOGIN_OK, "7"));
             frame.onMessage(new Message(MessageType.ROOM_JOINED, "1", "roomA", "7", "7:alice:0;8:bob:0"));
+            acknowledgeRules(frame);
         });
         edtRun(() -> {
             RoomPanel room = frame.getRoomPanel();
@@ -214,6 +217,7 @@ public final class RoomPanelTest {
             frame.setNickname("bob");
             frame.onMessage(new Message(MessageType.LOGIN_OK, "8"));
             frame.onMessage(new Message(MessageType.ROOM_JOINED, "1", "roomA", "7", "7:alice:0;8:bob:0"));
+            acknowledgeRules(frame);
         });
         edtRun(() -> {
             RoomPanel room = frame.getRoomPanel();
@@ -258,8 +262,11 @@ public final class RoomPanelTest {
             assertEquals("ROOM_LEFT 回 LOBBY", MainFrame.Screen.LOBBY, frame.getCurrentScreen());
             assertEquals("回到大厅发送 LIST_ROOMS", MessageType.LIST_ROOMS, client.lastSent().getType());
         });
-        edtRun(() -> frame.onMessage(new Message(MessageType.ROOM_JOINED, "2", "roomB", "7",
-                "7:alice:0;8:bob:0")));
+        edtRun(() -> {
+            frame.onMessage(new Message(MessageType.ROOM_JOINED, "2", "roomB", "7",
+                    "7:alice:0;8:bob:0"));
+            acknowledgeRules(frame);
+        });
         edtRun(() -> {
             RoomPanel room = frame.getRoomPanel();
             assertEquals("重新进入房间标题更新", "房间：roomB（#2）", room.getHeaderText());
@@ -285,6 +292,15 @@ public final class RoomPanelTest {
     }
 
     // ---------------- 辅助 ----------------
+
+    /** 点击规则页“我已知晓”关闭赛前规则卡片（原有房间操作测试先确认规则）。 */
+    private static void acknowledgeRules(MainFrame frame) {
+        RoomPanel room = frame.getRoomPanel();
+        if (room.isRulesVisible()) {
+            room.getRulesPanel().getAcknowledgeButton().doClick();
+        }
+    }
+
 
     private static <T> T edt(java.util.concurrent.Callable<T> action) {
         AtomicReference<T> ref = new AtomicReference<>();

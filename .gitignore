@@ -6,6 +6,7 @@ target/
 build/
 *.class
 *.jar
+dist/
 
 # IDE
 .idea/

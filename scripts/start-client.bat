@@ -4,8 +4,7 @@ cd /d "%~dp0\.."
 
 if not exist out\bnb\client\ClientMain.class (
   echo [INFO] out\bnb\client\ClientMain.class not found.
-  echo        The client module ^(M3: C-01..C-09^) is not implemented yet.
-  echo        Run scripts\build.bat first once it is available.
+  echo        Please run scripts\build.bat first. (JDK 17+ required)
   exit /b 1
 )
 

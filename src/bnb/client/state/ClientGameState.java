@@ -57,6 +57,9 @@ public final class ClientGameState {
     /** 事件日志末尾淡出时长（毫秒）。 */
     public static final long LOG_FADE_MS = 800L;
 
+    /** 左下角玩家信息“获得道具”属性高亮持续时长（毫秒）。 */
+    public static final long PICKUP_HIGHLIGHT_MS = 2000L;
+
     /**
      * 事件日志条目（HUD 角落显示并在末尾淡出）。
      */
@@ -104,6 +107,27 @@ public final class ClientGameState {
         }
     }
 
+    /**
+     * 结构化拾取高亮：玩家 id、属性类型与拾取到达时间；由渲染层按 nowMs 判断 2 秒窗口。
+     *
+     * @param playerId       获得道具的玩家编号
+     * @param itemType       属性类型（POWER=威力 / BOMB=水泡 / SPEED=速度）
+     * @param arrivalTimeMs  拾取事件到达时间（毫秒）
+     */
+    public record PickupHighlight(int playerId, ItemType itemType, long arrivalTimeMs) {
+
+        /**
+         * 当前时刻是否处于显示窗口内：{@code arrivalTimeMs <= nowMs < arrivalTimeMs + 2000}。
+         *
+         * @param nowMs 当前时间（毫秒）
+         * @return 是否高亮
+         */
+        public boolean isActive(long nowMs) {
+            long elapsed = nowMs - arrivalTimeMs;
+            return elapsed >= 0L && elapsed < PICKUP_HIGHLIGHT_MS;
+        }
+    }
+
     private final LongSupplier clock;
     private Runnable repaintCallback = () -> {
     };
@@ -117,6 +141,7 @@ public final class ClientGameState {
     private final Map<Integer, String> idToName = new LinkedHashMap<>();
     private final List<Effect> effects = new ArrayList<>();
     private final List<EventLog> logs = new ArrayList<>();
+    private final List<PickupHighlight> pickupHighlights = new ArrayList<>();
     private boolean gameOver = false;
     private long playStartedAtMs = -1L;
 
@@ -261,6 +286,7 @@ public final class ClientGameState {
         snapshots.clear();
         effects.clear();
         logs.clear();
+        pickupHighlights.clear();
         maxReceivedTick = 0;
         gameOver = false;
         playStartedAtMs = -1L;
@@ -377,7 +403,7 @@ public final class ClientGameState {
                 continue;
             }
             String[] p = item.split(",", -1);
-            if (p.length < 5) {
+            if (p.length < 6) {
                 LOGGER.warning("跳过格式非法的 bm 项：" + item);
                 continue;
             }
@@ -387,7 +413,8 @@ public final class ClientGameState {
                         Integer.parseInt(p[1].trim()),
                         Integer.parseInt(p[2].trim()),
                         Integer.parseInt(p[3].trim()),
-                        Integer.parseInt(p[4].trim())));
+                        Integer.parseInt(p[4].trim()),
+                        Integer.parseInt(p[5].trim())));
             } catch (NumberFormatException e) {
                 LOGGER.warning("跳过数字非法的 bm 项：" + item);
             }
@@ -554,6 +581,7 @@ public final class ClientGameState {
             if (selfGain != null && selfGain[statIndex] > 0) {
                 selfGain[statIndex]--;
                 addLog("获得 " + itemTypeName(item.type()) + " +1", timeMs);
+                addPickupHighlight(selfId, item.type(), timeMs);
                 continue;
             }
             for (RenderFrame.Player np : next.getPlayers()) {
@@ -564,6 +592,7 @@ public final class ClientGameState {
                 if (g != null && g[statIndex] > 0) {
                     g[statIndex]--;
                     addLog("[" + getName(np.id()) + "] 拾取了道具", timeMs);
+                    addPickupHighlight(np.id(), item.type(), timeMs);
                     break;
                 }
             }
@@ -596,9 +625,16 @@ public final class ClientGameState {
         }
     }
 
+    private void addPickupHighlight(int playerId, ItemType itemType, long arrivalTimeMs) {
+        // 重复获得同一属性道具：覆盖旧记录，从最新一次获得重新计时 2 秒
+        pickupHighlights.removeIf(h -> h.playerId() == playerId && h.itemType() == itemType);
+        pickupHighlights.add(new PickupHighlight(playerId, itemType, arrivalTimeMs));
+    }
+
     private void prune(long nowMs) {
         effects.removeIf(e -> e.isExpired(nowMs));
         logs.removeIf(l -> l.isExpired(nowMs));
+        pickupHighlights.removeIf(h -> !h.isActive(nowMs));
     }
 
     /** 返回当前未过期特效（清理到期项后返回不可变副本）。 */
@@ -611,6 +647,17 @@ public final class ClientGameState {
     public List<EventLog> getLogs(long nowMs) {
         prune(nowMs);
         return List.copyOf(logs);
+    }
+
+    /** 返回结构化拾取高亮列表（不可变副本；渲染层按 {@link PickupHighlight#isActive(long)} 判断 2 秒窗口）。 */
+    public List<PickupHighlight> getPickupHighlights() {
+        return List.copyOf(pickupHighlights);
+    }
+
+    /** 清理到期项后返回当前仍有效的拾取高亮列表。 */
+    public List<PickupHighlight> getPickupHighlights(long nowMs) {
+        prune(nowMs);
+        return List.copyOf(pickupHighlights);
     }
 
     // ==================== 插值采样 ====================

@@ -4,8 +4,7 @@ cd /d "%~dp0\.."
 
 if not exist out\bnb\server\ServerMain.class (
   echo [INFO] out\bnb\server\ServerMain.class not found.
-  echo        The server module ^(M2: S-01..S-12^) is not implemented yet.
-  echo        Run scripts\build.bat first once it is available.
+  echo        Please run scripts\build.bat first. (JDK 17+ required)
   exit /b 1
 )
 

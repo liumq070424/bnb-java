@@ -295,9 +295,12 @@ public final class Room {
                 cancelReturnTimeoutLocked();
                 gameToCancel = gameRoom;
                 gameRoom = null;
-            } else if (state == RoomState.RESULT && returned.containsAll(members)) {
-                // 剩余在线成员全部已返回：立即重置（只广播一次重置后的 ROOM_UPDATE）
-                resetToWaitingLocked();
+            } else if (state == RoomState.RESULT) {
+                // RESULT 阶段成员离开：仅当剩余在线成员全部已返回时立即重置（广播一次重置 ROOM_UPDATE）；
+                // 未重置时不广播未重置的成员变化 ROOM_UPDATE（避免已发送 BACK_TO_ROOM 的客户端提前切回 ROOM）
+                if (returned.containsAll(members)) {
+                    resetToWaitingLocked();
+                }
             } else {
                 broadcastRoomUpdateLocked();
             }

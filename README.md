@@ -2,7 +2,7 @@
 
 > 课程结课大作业 · 模仿经典多人对战游戏《泡泡堂》（Crazy Arcade / BnB）
 
-**当前阶段：M2 服务端 —— 公共模块（M1，协议 v3）与 S-01 连接层（已合并 PR #7）已完成；S-02 登录链路（`Session`、`LobbyManager`、`AuthDispatcher`）已实现并有 279 + 308 项自动化断言（PR 待合并）；下一步 S-03 地图模型与默认地图生成**
+**当前状态：v1.0 最终交付完成** —— 公共模块（M1）、服务端 S-01 ~ S-12（M2）、客户端 C-01 ~ C-09（M3）均已实现并通过自动化测试；D-02 自动化端到端联调与人工联调（M-01 ~ M-22）均已通过，D-03 设计说明与用户手册已定稿，D-04 AI 会话记录（16 份）与个人主导工作清单已归档确认，D-05 两段演示录屏已放入 `video/` 并登记索引，D-06 已生成最终交付包并创建 `v1.0` 标签；C-10（P2 可选美化/音效）按计划跳过。
 
 ## 项目定位
 
@@ -12,90 +12,118 @@
 | 基于 TCP 网络 | 自研文本行协议，TCP 长连接，服务端权威 |
 | 独立网络服务器 | 独立 `ServerMain` 进程，集中处理大厅、房间与对局逻辑 |
 | 支持 3 人及以上对战 | 每个房间 2–4 人混战，支持多房间并发 |
-| 模仿流行多人对战游戏 | 泡泡堂玩法：放水泡、十字水柱、连锁引爆、炸箱掉道具（威力/水泡数/速度）、最后存活者获胜 |
+| 模仿流行多人对战游戏 | 泡泡堂玩法：移动、放水泡、十字水柱、连锁引爆、炸箱掉道具（威力/水泡数/速度）、淘汰与结算、再来一局 |
+| 允许 AI 辅助，需提供会话记录 | 所有 AI 会话归档在 `docs/03-AI会话记录/`（不伪造人工执行记录） |
 
 ## 仓库结构
 
 ```text
 .
 ├── README.md                 # 本文件
-├── .gitignore / .gitattributes
-├── scripts/                  # 一键脚本：build / test / start-server / start-client（.bat 与 .sh）
-├── src/                      # 源代码（按 docs/05-接口约定.md 的包结构放入）
-│   └── README.md             # 包结构规划
+├── .gitignore                # 排除 out/、out-test/、.idea/、*.iml 与临时文件等
+├── scripts/                  # 一键脚本：build / test / start-server / start-client（.bat 与 .sh 构建/测试）
+├── src/                      # 源代码（公共层 common、服务端 server、客户端 client）
+│   └── README.md             # 包结构与当前类清单
+├── test/                     # 纯 Java main 测试（AllTests 统一入口）
+├── music/                    # 背景音乐资源（summer_limited.wav，16-bit PCM 单声道 22050Hz）
 ├── docs/                     # 文档
-│   ├── 01-作业要求/          # 课程作业要求（原始 docx + Markdown 版）
-│   ├── 02-设计说明/          # 设计说明、用户手册
+│   ├── 01-作业要求/          # 课程作业要求
+│   ├── 02-设计说明/          # 设计说明（v1.0）、用户手册（v1.0）
 │   ├── 03-AI会话记录/        # AI 辅助开发会话记录与索引
-│   ├── 04-任务拆分/          # 任务拆分（题干/输入/输出/规则/边界/验收）
-│   ├── 05-接口约定.md        # 协议 v3：24 个消息类型、常量、错误码、模块接口、并发约定
-│   ├── 06-PR格式要求.md      # 分支命名、PR 标题与正文格式、与 log.md 一一对应规则
+│   ├── 04-任务拆分/          # 任务拆分、D-02 人工联调清单、D-06 最终打包清单
+│   ├── 05-接口约定.md        # 协议 v3.8：24 个消息类型、常量、错误码、模块接口、并发约定
+│   ├── 06-PR格式要求.md      # 分支命名、PR 标题与正文格式、与 log.md 对应规则
 │   ├── log.md                # 开发日志（每个 PR 对应一条日志）
-│   └── 项目进度.md           # 小项任务名称、编号、完成时间、备注
-└── video/                    # 作品录屏（本人语音讲解）
-    └── README.md             # 录屏要求与索引
+│   └── 项目进度.md           # 小项任务状态、完成时间与备注
+└── video/                    # 作品录屏目录（两段 MP4 录屏与 README 索引）
+    ├── README.md
+    ├── 泡泡堂-01-项目讲解.mp4
+    └── 泡泡堂-02-游戏演示.mp4
 ```
 
 ## 文档导航
 
 | 文档 | 说明 |
 | --- | --- |
-| [作业要求](docs/01-作业要求/作业要求.md) | 课程原始要求（`作业要求.docx` 同目录保存） |
-| [设计说明](docs/02-设计说明/设计说明.md) | 玩法规则、系统架构、线程模型、核心机制设计（v0.3） |
-| [用户手册](docs/02-设计说明/用户手册.md) | 环境配置、编译与测试、运行与操作说明（当前版本：公共模块可用；服务端/客户端实现后补全游戏运行说明） |
-| [AI 会话记录](docs/03-AI会话记录/README.md) | AI 辅助开发的提示词原文、输出摘要与人工修改记录 |
-| [任务拆分](docs/04-任务拆分/README.md) | 公共基础 / 服务端 / 客户端 / 交付，共 32 项小任务（S/C 任务卡已按协议 v3 修订） |
-| [接口约定](docs/05-接口约定.md) | 协议 v3：全局常量、公共枚举、文本协议与 24 个消息类型目录、错误码表、服务端/客户端内部接口、线程安全与测试约定 |
-| [PR 格式要求](docs/06-PR格式要求.md) | 分支命名、PR 标题与正文格式、与 `log.md` 一一对应规则、合并前自查 |
-| [开发日志](docs/log.md) | 按日期追加的开发、修复、决策记录（每个 PR 对应一条日志） |
-| [项目进度](docs/项目进度.md) | 全部小项任务的状态与完成时间 |
+| [作业要求](docs/01-作业要求/作业要求.md) | 课程原始要求 |
+| [设计说明](docs/02-设计说明/设计说明.md) | 玩法规则、架构与线程模型、核心机制、模块类职责、界面设计（v1.0） |
+| [用户手册](docs/02-设计说明/用户手册.md) | 环境配置、编译/测试、启动服务端与多客户端、完整流程、规则页、操作、提示与排查（v1.0） |
+| [AI 会话记录](docs/03-AI会话记录/README.md) | 提示词原文、AI 输出摘要、采纳与人工修改记录、任务×AI 追溯表 |
+| [任务拆分](docs/04-任务拆分/README.md) | 公共基础 / 服务端 / 客户端 / 交付，共 32 项小任务 |
+| [D-02 人工联调清单](docs/04-任务拆分/D-02-人工联调清单.md) | 多窗口 GUI/多进程人工验收步骤（执行结果已由负责人填写，M-01 ~ M-22 通过） |
+| [D-06 最终打包清单](docs/04-任务拆分/D-06-最终交付清单.md) | 源码/文档/脚本/视频/排除项与最终发布步骤（已执行：`v1.0` 标签与交付包） |
+| [接口约定](docs/05-接口约定.md) | 协议 v3.8：全局常量、公共枚举、文本协议与消息目录、错误码、内部接口、线程安全与测试约定 |
+| [PR 格式要求](docs/06-PR格式要求.md) | 分支命名、PR 标题/正文格式、合并前自查 |
+| [开发日志](docs/log.md) | 按日期追加的开发、修复、决策记录 |
+| [项目进度](docs/项目进度.md) | 全部小项任务状态、里程碑与统计 |
 
 ## 技术栈与运行环境
 
-- JDK 17 及以上（语言级别 17），**不引入任何第三方库**（纯 JDK：Swing / java.net / java.util.concurrent / javax.sound）
-- Windows 11 开发，源码统一 UTF-8 编码；测试位于 `test/`（纯 Java `main` + 断言，不引入第三方测试框架）
+- **JDK 17 及以上**（开发与验证环境 JDK 25.0.4.1；编译使用 `--release 17`，不依赖 JDK 18+ API）
+- **不引入任何第三方库**：纯 JDK（Swing / `java.net` / `java.util.concurrent` / `javax.sound.sampled`）
+- Windows 11 开发，源码统一 UTF-8 编码；测试位于 `test/`（纯 Java `main` + 断言，不引入测试框架）
 - 服务端默认端口 `9527`，客户端默认连接 `127.0.0.1:9527`
+- 支持含中文/空格的仓库路径（已在 `D:\java结课大作业` 验证）
 
 ## 快速开始
 
-### 一键脚本（推荐，Windows cmd 或 Git Bash）
+### 一键脚本（推荐；Windows cmd 使用 `.bat`，Git Bash 使用 `.sh`）
 
 ```bat
-scripts\build.bat        rem 编译 src -> out、test -> out-test（检查 JDK >= 17）
-scripts\test.bat         rem 一键编译并运行全部测试类与自测入口
-scripts\start-server.bat [port]        rem 启动服务端（M2 实现后可用）
-scripts\start-client.bat [host] [port] rem 启动客户端（M3 实现后可用）
+scripts\build.bat        rem 编译 src -> out、test -> out-test（JDK >= 17，--release 17）
+scripts\test.bat         rem 一键编译并运行全部测试类与公共自测入口
+scripts\start-server.bat [port]        rem 启动服务端（默认 9527）
+scripts\start-client.bat [host] [port] rem 启动客户端（默认 127.0.0.1 9527，可开 2~4 个终端）
 ```
 
-Git Bash 下使用 `bash scripts/build.sh`、`bash scripts/test.sh`（启动脚本为 `.bat`）。
+Git Bash：
+
+```bash
+bash scripts/build.sh
+bash scripts/test.sh
+java -Dfile.encoding=UTF-8 -cp out bnb.server.ServerMain 9527
+java -Dfile.encoding=UTF-8 -cp out bnb.client.ClientMain 127.0.0.1 9527
+```
+
+> 启动脚本与手工命令均要求先编译生成 `out/`；程序运行统一带 `-Dfile.encoding=UTF-8`。
 
 ### 手工命令（Git Bash，仓库根目录）
 
 ```bash
-# 1. 编译源码与测试
-javac -encoding UTF-8 -d out $(find src -name "*.java")
-javac -encoding UTF-8 -cp out -d out-test $(find test -name "*.java")
+# 1. 编译源码与测试（--release 17 保证 JDK 17~25 兼容）
+javac --release 17 -encoding UTF-8 -d out $(find src -name "*.java")
+javac --release 17 -encoding UTF-8 -cp out -d out-test $(find test -name "*.java")
 
-# 2. 运行公共模块自测与测试（当前可用）
-java -Dfile.encoding=UTF-8 -cp out bnb.common.Message       # G-03 消息编解码自测（v3 消息）
-java -Dfile.encoding=UTF-8 -cp out bnb.common.MapCodec      # G-04 地图编解码自测
-java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.GameConfigTest
-java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.MessageTest
-java -Dfile.encoding=UTF-8 -cp "out;out-test" bnb.common.MapCodecTest
+# 2. 统一运行全部自动化测试（测试类 + 2 个公共自测入口）
+java -Dfile.encoding=UTF-8 -cp "out;out-test" AllTests
 
-# 3. 启动服务端（S-01 连接层 + S-02 登录链路已可用；大厅/房间/对局待 S-03 ~ S-12 实现）
+# 3. 启动服务端
 java -Dfile.encoding=UTF-8 -cp out bnb.server.ServerMain 9527
 
-# 4. 启动多个客户端（待 M3：C-01 ~ C-09 实现后启用）
+# 4. 启动多个客户端（每个终端一个进程，共 2~4 个）
 java -Dfile.encoding=UTF-8 -cp out bnb.client.ClientMain 127.0.0.1 9527
 ```
 
+### 游戏操作与流程
+
+- 流程：登录 → 大厅 → 创建/加入房间 → **首次进入房间自动阅读“游戏规则”并点击“我已知晓”** → 非房主准备 → 房主开始 → 3 秒倒计时 → 对局（≤180 秒）→ 结算 → 15 秒自动返回或点击“返回房间” → 再来一局。
+- 操作：**方向键移动**（按住连续移动、松开停止），**空格键放水泡**（水泡会阻挡移动，自己也会被炸到）；玩家可见文案只展示方向键与空格，不展示旧版兼容键位。
+- 显示与音频：所有界面文字在上一版基础上再统一 +2pt（仅对局左下角玩家信息块保持原字号/行距）；拾取道具后左下角对应“威力/水泡/速度”文字红色高亮 2 秒；客户端启动后循环播放 `music/summer_limited.wav`（正常峰值 0.322，最后 5 秒降为 0.2975，滴声 0.35 不变），窗口顶部右侧有全局“关闭背景音/开启背景音”按钮（默认开启、不抢焦点）。
+- 道具：木箱被炸有 30% 概率掉落道具，走到道具格自动拾取；P 威力 +1、B 水泡数 +1、S 速度 +1，初始均为 1，上限均为 5。
+- 显示提示：水泡按主人 id 着色并显示爆炸范围预警轮廓；顶部剩余时间向上取整，最后 30 秒整段变红、30~6 秒仅数字闪烁，最后 5 秒数字保持红色并在每个新整秒弹跳一次、同时播放一次纯 JDK 合成“滴”音；结算界面 5 列统计表，TIMEOUT 多人存活时阵亡者显示“失败”、存活者显示“平局”。
+- 局域网联机：服务端主机放行所选端口，其他客户端填写主机 IP 与端口即可；详见 [用户手册](docs/02-设计说明/用户手册.md)。
+
+## 交付与打包说明
+
+- 最终交付物按课程要求包含：项目开发目录（`src/`、`test/`、`scripts/`、`music/` 含背景音乐 WAV）、文档目录（`docs/`）、游戏运行录制视频目录（`video/`：两段 1080p MP4 与索引）、AI 编程记录目录（`docs/03-AI会话记录/`）。
+- **不纳入交付**：`out/`、`out-test/`、`.idea/`、`*.iml`、`~$*`、`*.tmp`、`logs/` 等构建产物/IDE 配置/临时文件（已在 `.gitignore` 排除；打包脚本也会再次排除）。
+- D-06 最终打包已完成：按 `docs/04-任务拆分/D-06-最终交付清单.md` 执行 `scripts/package-release.*` 生成提交压缩包 `dist/bnb-java-v1.0.zip`，并已创建 `v1.0` 标签（见 `docs/log.md` #15）。
+
 ## 开发方式与 AI 使用声明
 
-- 本项目允许使用 AI 辅助开发，所有 AI 会话按课程要求归档在 [docs/03-AI会话记录](docs/03-AI会话记录/README.md)。
-- 任务按 [任务拆分](docs/04-任务拆分/README.md) 中的编号推进，每完成一项同步更新 [项目进度](docs/项目进度.md) 并在 [开发日志](docs/log.md) 追加记录。
-- 改动走"任务分支 → PR → 合并到 main"流程：分支按 `<任务编号>-<任务名称或主题>` 命名，PR 标题与 `docs/log.md` 日志条目一一对应，格式见 [PR 格式要求](docs/06-PR格式要求.md)。
-- 接口以 [接口约定](docs/05-接口约定.md) 为准；如需变更，先改文档并记录变更，再改代码。
+- 本项目允许使用 AI 辅助开发，所有 AI 会话按课程要求归档在 [docs/03-AI会话记录](docs/03-AI会话记录/README.md)；人工测试执行记录（D-02）、个人主导工作清单确认（D-04）与录屏（D-05）由项目负责人本人完成，未伪造。
+- 任务按 [任务拆分](docs/04-任务拆分/README.md) 编号推进，每完成一项同步更新 [项目进度](docs/项目进度.md) 并在 [开发日志](docs/log.md) 追加记录。
+- 改动走“任务分支 → PR → 合并到 main”流程，分支与 PR 格式见 [PR 格式要求](docs/06-PR格式要求.md)；接口以 [接口约定](docs/05-接口约定.md) 为准。
 
 ## 许可
 
